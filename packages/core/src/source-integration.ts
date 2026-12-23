@@ -1336,6 +1336,8 @@ export function executeSourceMapping(
     !conflictingReplay &&
     new Set(seenIdempotencyKeys).has(idempotencyKey);
   const duplicate = exactReplay || keyOnlyReplay || conflictingReplay;
+  const mandatoryCheckpoint =
+    humanCheckpoint === "always" || mapping.reviewStatus !== "accepted";
   if (conflictingReplay) {
     issues.push(
       issue(
@@ -1352,6 +1354,17 @@ export function executeSourceMapping(
         "The idempotency key, source payload hash, and canonical output hash match prior accepted evidence; no new authority is created."
       )
     );
+    // Preserve the checkpoint reason even if reconciliation sees only the
+    // replay. A review-severity issue would quarantine this exact duplicate.
+    if (mandatoryCheckpoint) {
+      issues.push(
+        issue(
+          "duplicate_source_checkpoint_required",
+          "warning",
+          "The mapping requires human review independently of the replay warning."
+        )
+      );
+    }
   } else if (keyOnlyReplay) {
     issues.push(
       issue(
@@ -1376,9 +1389,8 @@ export function executeSourceMapping(
     hasError ||
     hasReviewIssue ||
     policyRequiresReview ||
-    humanCheckpoint === "always" ||
-    (humanCheckpoint === "on_issue" && issues.length > 0) ||
-    mapping.reviewStatus !== "accepted";
+    mandatoryCheckpoint ||
+    (humanCheckpoint === "on_issue" && issues.length > 0);
   const status: SourceMappingReceipt["status"] = hasError
     ? "rejected"
     : hasReviewIssue
@@ -1720,8 +1732,30 @@ export function reconcileCanonicalRecords(
     .map((result) => unknownReceiptHash(result) ?? "")
     .sort(compareCanonicalStrings);
   const includedResults: ExecuteSourceMappingResult[] = [];
-  const includedReceiptHashes = new Set<string>();
-  const replayKeys = new Map<string, SourceMappingReceipt>();
+  const seenMappedReceipts = new Set<string>();
+  const replayKeys = new Map<string, string>();
+  const includedEvidence = new Set<string>();
+
+  function checkReplayHashes(receipt: SourceMappingReceipt): string {
+    const { idempotencyKey, sourcePayloadHash, canonicalOutputHash, receiptHash } = receipt;
+    const evidenceKey = canonicalJson([
+      idempotencyKey, sourcePayloadHash, canonicalOutputHash,
+    ]);
+    const prior = replayKeys.get(idempotencyKey);
+    if (prior !== undefined && prior !== evidenceKey) {
+      issues.push(
+        reconciliationIssue(
+          "conflicting_idempotency_key_reuse",
+          "error",
+          "One idempotency key has conflicting payload or canonical output hashes.",
+          null,
+          receiptHash
+        )
+      );
+    }
+    replayKeys.set(idempotencyKey, evidenceKey);
+    return evidenceKey;
+  }
 
   for (const rawResult of normalizedResults) {
     const candidateReceiptHash = unknownReceiptHash(rawResult);
@@ -1815,19 +1849,16 @@ export function reconcileCanonicalRecords(
       }
       continue;
     }
-    if (result.receipt.status === "duplicate") {
-      issues.push(
-        reconciliationIssue(
-          "duplicate_source_evidence_excluded",
-          "warning",
-          "Exact duplicate source evidence is excluded from the reconciliation proposal.",
-          null,
-          receiptHash
-        )
+    const isReplay = result.receipt.status === "duplicate";
+    const confirmsPriorHashes =
+      result.receipt.duplicate &&
+      result.receipt.issues.some(
+        ({ code, severity }) => code === "exact_duplicate_source_record" && severity === "warning"
       );
-      continue;
-    }
-    if (result.receipt.status !== "mapped") {
+    if (result.receipt.status !== "mapped" && !isReplay) {
+      // Quarantine or rejection takes precedence over duplicate status. An
+      // exact replay still confirms prior hashes, but cannot add a candidate.
+      if (confirmsPriorHashes) checkReplayHashes(result.receipt);
       issues.push(
         reconciliationIssue(
           "unaccepted_source_evidence_excluded",
@@ -1922,7 +1953,7 @@ export function reconcileCanonicalRecords(
       }
     }
     if (!identityContractValid) continue;
-    if (includedReceiptHashes.has(receiptHash)) {
+    if (!isReplay && seenMappedReceipts.has(receiptHash)) {
       issues.push(
         reconciliationIssue(
           "repeated_input_receipt_excluded",
@@ -1934,31 +1965,47 @@ export function reconcileCanonicalRecords(
       );
       continue;
     }
-    // Parallel mappers may have evaluated the same key before either write.
-    // Conflicts must fail here just as they do with prior accepted records.
-    const prior = replayKeys.get(result.receipt.idempotencyKey);
-    if (prior && (prior.sourcePayloadHash !== result.receipt.sourcePayloadHash ||
-      prior.canonicalOutputHash !== result.receipt.canonicalOutputHash)) {
-      issues.push(reconciliationIssue(
-        "conflicting_idempotency_key_reuse", "error",
-        "One idempotency key has conflicting payload or canonical output hashes.",
-        null, receiptHash
-      ));
-    }
-    replayKeys.set(result.receipt.idempotencyKey, result.receipt);
-    includedReceiptHashes.add(receiptHash);
-    includedResults.push(result);
-    if (result.receipt.humanReviewRequired) {
+    if (!isReplay) seenMappedReceipts.add(receiptHash);
+
+    // The replay warning alone can trigger an on_issue checkpoint. Additional
+    // obligations (e.g. a newer watermark) still require review, even on replay.
+    const replayWarningOnly =
+      isReplay &&
+      confirmsPriorHashes &&
+      !result.receipt.lateArrival &&
+      result.receipt.issues.length === 1;
+    if (result.receipt.humanReviewRequired && !replayWarningOnly) {
       issues.push(
         reconciliationIssue(
-          "mapped_source_evidence_requires_review",
+          isReplay
+            ? "duplicate_source_evidence_requires_review"
+            : "mapped_source_evidence_requires_review",
           "review",
-          "Mapped source evidence retains an upstream human-review obligation.",
+          isReplay
+            ? "Duplicate evidence retains an upstream review obligation beyond the replay warning."
+            : "Mapped source evidence retains an upstream human-review obligation.",
           null,
           receiptHash
         )
       );
     }
+
+    const evidenceKey = checkReplayHashes(result.receipt);
+    if (isReplay || includedEvidence.has(evidenceKey)) {
+      issues.push(
+        reconciliationIssue(
+          "duplicate_source_evidence_excluded",
+          "warning",
+          "Exact duplicate source evidence is excluded from the reconciliation proposal.",
+          null,
+          receiptHash
+        )
+      );
+      continue;
+    }
+    // Inputs are sorted by receipt hash, so the representative is order-independent.
+    includedEvidence.add(evidenceKey);
+    includedResults.push(result);
   }
 
   // Only after receipt, identity and provenance checks, group spelling variants
@@ -2316,7 +2363,7 @@ export function reconcileCanonicalRecords(
     policyVersion,
     policyHash,
     inputReceiptHashes,
-    includedReceiptHashes: [...includedReceiptHashes].sort(compareCanonicalStrings),
+    includedReceiptHashes: includedResults.map(({ receipt }) => receipt.receiptHash),
     inputHash,
     issues: sortedIssues,
     humanReviewRequired,

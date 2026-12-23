@@ -29,7 +29,7 @@ subpaths are server-side modules.
 
 Source mapping, canonical reconciliation, entity resolution, purpose-access,
 and persisted reconciliation-review APIs remain available in this
-`@t2kai/core@0.8.1` stable release.
+`@t2kai/core@0.8.2` stable release.
 
 ## Experimental graph reasoning
 
@@ -293,8 +293,26 @@ if (proposal.humanReviewRequired) {
 }
 ```
 
-Equal semantic values are coalesced while retaining every source receipt and
-field provenance. Conflicting `preserve_all` values remain as candidates with
+Equal values from independent sources retain their separate field provenance.
+Two workers can map one event before either records it as accepted. When the
+idempotency key, payload hash and canonical output hash match, the event
+contributes evidence once per field. The proposal keeps all receipt hashes in
+`inputReceiptHashes`. The first mapped receipt in hash order represents the
+event in `includedReceiptHashes`. A duplicate cannot win, but its hashes
+still participate in conflict detection. This includes a confirmed exact
+replay that was quarantined or rejected for lateness. A duplicate flag
+alone does not confirm either hash. Reusing a confirmed key with a different
+payload or canonical output rejects the proposal and clears selections.
+
+A later watermark can still trigger review on a confirmed duplicate. An
+`always` checkpoint or a mapping awaiting acceptance adds a
+`duplicate_source_checkpoint_required` warning to the receipt so review
+survives even when the original is absent. The ordinary duplicate warning
+alone does not trigger proposal review. For older receipts that lack the
+checkpoint reason, include the original mapped result or regenerate the
+duplicate from the reviewed mapping before relying on this distinction.
+
+Conflicting `preserve_all` values remain as candidates with
 no invented winner. `require_review` conflicts remain unresolved.
 `prefer_authority` selects a value only when one candidate is backed by the
 unique highest-ranked `authorityRef` in the declared authority domain; missing
