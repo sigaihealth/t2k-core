@@ -49,6 +49,10 @@ network, private packs, and customer data are separate products.
 
 ## Core 0.8 stable release
 
+Core 0.8.2 counts a repeated source event once across processing watermarks.
+It preserves required reviews and rejects conflicting evidence for the same
+key. See the [migration notes](docs/releases/0.8.2.md) for older receipts.
+
 Core 0.8.1 fixes graph compilation when an ontology includes a multi-field
 source mapping. See the [patch notes](docs/releases/0.8.1.md) for upgrades.
 
@@ -203,7 +207,7 @@ The canonical npm package is `@t2kai/core`. The namespace mirrors `t2k.ai`;
 the shorter `@t2k` namespace belongs to an unrelated npm user.
 
 ```bash
-npm install @t2kai/core@0.8.1
+npm install @t2kai/core@0.8.2
 npm install @t2kai/mcp@0.5.0
 ```
 
@@ -222,7 +226,7 @@ import { compileOntologyPackSet } from "@t2kai/core/compiler";
 import { PostgresReferenceLifecycle } from "@t2kai/core/postgres";
 ```
 
-`@t2kai/core@0.8.1` includes the governed source-mapping,
+`@t2kai/core@0.8.2` includes the governed source-mapping,
 canonical-reconciliation, entity-resolution, and purpose-access exports plus
 the persisted reconciliation review and lineage path documented in the core
 guide.

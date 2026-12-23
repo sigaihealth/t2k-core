@@ -129,6 +129,7 @@ function reconciliationResult(input: {
   acceptedResult?: ExecuteSourceMappingResult;
   authorityDomain?: string;
   humanCheckpoint?: "always" | "on_issue" | "none";
+  reviewStatus?: string;
 }): ExecuteSourceMappingResult {
   const identityField = sourceMapping.fieldMappings!.find(
     (field) => field.targetProperty === "benefits:person.external_id"
@@ -141,6 +142,7 @@ function reconciliationResult(input: {
     object: input.objectRef ?? sourceMapping.object,
     driftPolicy: input.driftPolicy ?? sourceMapping.driftPolicy,
     humanCheckpoint: input.humanCheckpoint ?? sourceMapping.humanCheckpoint,
+    reviewStatus: input.reviewStatus ?? sourceMapping.reviewStatus,
     fieldMappings: [
       structuredClone(identityField),
       {
@@ -312,8 +314,8 @@ describe("source integration", () => {
     });
     const reorderedMapping: OntologyPackSourceMapping = {
       ...structuredClone(sourceMapping),
-      fieldMappings: [...sourceMapping.fieldMappings].reverse(),
-      targetIdentity: [...sourceMapping.targetIdentity].reverse(),
+      fieldMappings: [...sourceMapping.fieldMappings!].reverse(),
+      targetIdentity: [...sourceMapping.targetIdentity!].reverse(),
     };
     const second = executeSourceMapping({
       mapping: reorderedMapping,
@@ -2405,6 +2407,219 @@ describe("canonical record reconciliation", () => {
         }),
       ])
     );
+  });
+
+  it.each([
+    ["always", "accepted", true],
+    ["none", "draft", true],
+    ["on_issue", "accepted", false],
+    ["none", "accepted", false],
+  ] as const)(
+    "preserves mandatory review for replay without the original (%s, %s)",
+    (humanCheckpoint, reviewStatus, requiresReview) => {
+      const source = {
+        recordKey: "event1",
+        authorityRef: "authority:master",
+        displayName: "Ada",
+        conflictPolicy: "prefer_authority" as const,
+        humanCheckpoint,
+        reviewStatus,
+      };
+      const original = reconciliationResult(source);
+      const replay = reconciliationResult({ ...source, acceptedResult: original });
+      const other = reconciliationResult({
+        ...source, recordKey: "event2", humanCheckpoint: "on_issue", reviewStatus: "accepted",
+      });
+      expect(original.receipt.humanReviewRequired).toBe(requiresReview);
+      expect(replay.receipt.status).toBe("duplicate");
+      expect(replay.receipt.humanReviewRequired).toBe(requiresReview || humanCheckpoint === "on_issue");
+      expect(other.receipt.humanReviewRequired).toBe(false);
+
+      const input = { results: [other, replay], authorityPolicy: reconciliationAuthorityPolicy };
+      const proposal = reconcileCanonicalRecords(input);
+      expect(proposal.status).toBe(requiresReview ? "needs_review" : "proposed");
+      expect(proposal.humanReviewRequired).toBe(requiresReview);
+      expect(proposal.includedReceiptHashes).toEqual([other.receipt.receiptHash]);
+      expect(proposal).toEqual(reconcileCanonicalRecords({ ...input, results: [replay, other] }));
+      const checkpoint = replay.receipt.issues.filter(
+        ({ code }) => code === "duplicate_source_checkpoint_required"
+      );
+      expect(checkpoint).toHaveLength(requiresReview ? 1 : 0);
+      if (requiresReview) {
+        expect(checkpoint[0].severity).toBe("warning");
+        expect(proposal.issues).toContainEqual(expect.objectContaining({
+          code: "duplicate_source_evidence_requires_review",
+          severity: "review",
+          receiptHash: replay.receipt.receiptHash,
+        }));
+      }
+    }
+  );
+
+  it("keeps new review obligations on an otherwise exact duplicate", () => {
+    const mapping = { ...sourceMapping, lateArrivalPolicy: "accept_with_review" as const };
+    const first = executeSourceMapping({ mapping, envelope: envelope() });
+    const replay = executeSourceMapping({
+      mapping,
+      envelope: envelope(),
+      acceptedIdempotencyRecords: [first.receipt],
+      latestAcceptedEventTime: "2026-08-29T18:00:00Z",
+    });
+    expect(first.receipt.humanReviewRequired).toBe(false);
+    expect(replay.receipt).toMatchObject({
+      status: "duplicate", lateArrival: true, humanReviewRequired: true,
+    });
+
+    const proposal = reconcileCanonicalRecords({
+      results: [replay, first],
+      authorityPolicy: reconciliationAuthorityPolicy,
+    });
+    expect(proposal.status).toBe("needs_review");
+    expect(proposal.humanReviewRequired).toBe(true);
+    expect(proposal.includedReceiptHashes).toEqual([first.receipt.receiptHash]);
+    expect(proposal.issues).toContainEqual(expect.objectContaining({
+      code: "duplicate_source_evidence_requires_review",
+      severity: "review",
+      receiptHash: replay.receipt.receiptHash,
+    }));
+  });
+
+  it.each([
+    ["quarantine", "quarantined"],
+    ["reject", "rejected"],
+  ] as const)(
+    "checks confirmed hashes without counting a late %s replay",
+    (lateArrivalPolicy, status) => {
+      const mapping = { ...sourceMapping, lateArrivalPolicy };
+      const first = executeSourceMapping({ mapping, envelope: envelope() });
+      const replay = executeSourceMapping({
+        mapping,
+        envelope: envelope(),
+        acceptedIdempotencyRecords: [first.receipt],
+        latestAcceptedEventTime: "2026-08-29T18:00:00Z",
+      });
+      const changed = executeSourceMapping({
+        mapping, envelope: envelope({ ...sourcePayload, fullName: "Changed" }),
+      });
+      expect(replay.receipt).toMatchObject({ status, duplicate: true, lateArrival: true });
+      expect(replay.receipt.issues).toContainEqual(expect.objectContaining({
+        code: "exact_duplicate_source_record", severity: "warning",
+      }));
+      expect(changed.receipt.status).toBe("mapped");
+      expect(changed.receipt.idempotencyKey).toBe(replay.receipt.idempotencyKey);
+      const input = { results: [replay, changed], authorityPolicy: reconciliationAuthorityPolicy };
+      const conflict = reconcileCanonicalRecords(input);
+      expect(conflict.status).toBe("rejected");
+      expect(conflict).toEqual(reconcileCanonicalRecords({ ...input, results: [changed, replay] }));
+      expect(conflict.includedReceiptHashes).toEqual([changed.receipt.receiptHash]);
+      expect(conflict.issues).toContainEqual(expect.objectContaining({
+        code: "conflicting_idempotency_key_reuse", severity: "error",
+      }));
+      expect(conflict.issues).toContainEqual(expect.objectContaining({
+        code: "unaccepted_source_evidence_excluded", receiptHash: replay.receipt.receiptHash,
+      }));
+      expect(conflict.fields.every(({ selectedValue }) => selectedValue === null)).toBe(true);
+      expect(field(conflict).candidates.map(({ value }) => value)).toEqual(["Changed"]);
+
+      const matching = reconcileCanonicalRecords({ ...input, results: [replay, first] });
+      expect(matching.status).toBe("needs_review");
+      expect(matching.includedReceiptHashes).toEqual([first.receipt.receiptHash]);
+      expect(field(matching).candidates[0].evidence).toHaveLength(1);
+    }
+  );
+
+  it("does not treat key-only or rejected conflicting replays as confirmed hashes", () => {
+    const first = executeSourceMapping({ mapping: sourceMapping, envelope: envelope() });
+    const changed = {
+      mapping: sourceMapping,
+      envelope: envelope({ ...sourcePayload, fullName: "Changed" }),
+    };
+    const keyOnly = executeSourceMapping({
+      ...changed, seenIdempotencyKeys: [first.receipt.idempotencyKey],
+    });
+    const rejected = executeSourceMapping({
+      ...changed, acceptedIdempotencyRecords: [first.receipt],
+    });
+    expect(keyOnly.receipt).toMatchObject({ status: "quarantined", duplicate: true });
+    expect(rejected.receipt).toMatchObject({ status: "rejected", duplicate: true });
+    const proposal = reconcileCanonicalRecords({
+      results: [first, keyOnly, rejected],
+      authorityPolicy: reconciliationAuthorityPolicy,
+    });
+    expect(proposal.status).toBe("needs_review");
+    expect(proposal.includedReceiptHashes).toEqual([first.receipt.receiptHash]);
+    expect(field(proposal).selectedValue).toBe("Ada Lovelace");
+  });
+
+  it("counts parallel mappings once across watermarks and retains late review", () => {
+    const mapping = { ...sourceMapping, lateArrivalPolicy: "accept_with_review" as const };
+    const onTime = executeSourceMapping({ mapping, envelope: envelope() });
+    const late = executeSourceMapping({
+      mapping,
+      envelope: envelope(),
+      latestAcceptedEventTime: "2026-08-29T18:00:00Z",
+    });
+    expect(onTime.receipt).toMatchObject({
+      status: "mapped", humanReviewRequired: false,
+    });
+    expect(late.receipt).toMatchObject({
+      status: "mapped", lateArrival: true, humanReviewRequired: true,
+      idempotencyKey: onTime.receipt.idempotencyKey,
+      sourcePayloadHash: onTime.receipt.sourcePayloadHash,
+      canonicalOutputHash: onTime.receipt.canonicalOutputHash,
+    });
+    const input = { results: [onTime, late], authorityPolicy: reconciliationAuthorityPolicy };
+    const proposal = reconcileCanonicalRecords(input);
+    expect(proposal).toEqual(reconcileCanonicalRecords({ ...input, results: [late, onTime] }));
+    expect(proposal.status).toBe("needs_review");
+    expect(proposal.inputReceiptHashes).toEqual(
+      [onTime.receipt.receiptHash, late.receipt.receiptHash].sort()
+    );
+    expect(proposal.includedReceiptHashes).toEqual([proposal.inputReceiptHashes[0]]);
+    expect(proposal.issues).toContainEqual(expect.objectContaining({
+      code: "mapped_source_evidence_requires_review",
+      receiptHash: late.receipt.receiptHash,
+    }));
+    expect(proposal.issues).toContainEqual(expect.objectContaining({
+      code: "duplicate_source_evidence_excluded",
+      severity: "warning",
+      receiptHash: proposal.inputReceiptHashes[1],
+    }));
+    expect(proposal.fields).toHaveLength(4);
+    for (const item of proposal.fields) {
+      expect(item.candidates[0].evidence.map((evidence) => evidence.receiptHash))
+        .toEqual(proposal.includedReceiptHashes);
+    }
+  });
+
+  it.each([
+    ["payload", { displayName: "Different Name" }],
+    ["provenance", { authorityRef: "authority:secondary" }],
+  ] as const)("rejects changed %s under a key confirmed by a duplicate", (kind, changes) => {
+    const original = {
+      recordKey: "confirmed-replay", authorityRef: "authority:master",
+      displayName: "Ada Lovelace", conflictPolicy: "prefer_authority" as const,
+    };
+    const duplicate = reconciliationResult({
+      ...original, acceptedResult: reconciliationResult(original),
+    });
+    const changed = reconciliationResult({ ...original, ...changes });
+    expect(duplicate.receipt.status).toBe("duplicate");
+    expect(changed.receipt.status).toBe("mapped");
+    expect(duplicate.receipt.idempotencyKey).toBe(changed.receipt.idempotencyKey);
+    expect(duplicate.receipt.sourcePayloadHash === changed.receipt.sourcePayloadHash)
+      .toBe(kind === "provenance");
+    expect(duplicate.receipt.canonicalOutputHash).not.toBe(changed.receipt.canonicalOutputHash);
+
+    const input = { results: [duplicate, changed], authorityPolicy: reconciliationAuthorityPolicy };
+    const proposal = reconcileCanonicalRecords(input);
+    expect(proposal).toEqual(reconcileCanonicalRecords({ ...input, results: [changed, duplicate] }));
+    expect(proposal.status).toBe("rejected");
+    expect(proposal.issues).toContainEqual(expect.objectContaining({
+      code: "conflicting_idempotency_key_reuse", severity: "error",
+    }));
+    expect(proposal.includedReceiptHashes).toEqual([changed.receipt.receiptHash]);
+    expect(proposal.fields.every((item) => item.selectedValue === null)).toBe(true);
   });
 
   it("counts a repeated mapped receipt only once", () => {

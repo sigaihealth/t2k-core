@@ -4,6 +4,18 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
+## [0.8.2] - 2026-12-23
+
+### Fixed
+
+- Count one mapped source event once when parallel workers use different
+  watermarks. Preserve all input receipts and independent sources.
+- Carry mandatory checkpoints and late review requirements through replay.
+  Reject a changed payload or output that conflicts with confirmed prior
+  evidence, including a replay quarantined or rejected for lateness.
+- [Upgrade instructions](docs/releases/0.8.2.md) explain how to handle older
+  duplicate receipts without a checkpoint reason.
+
 ## [0.8.1] - 2026-12-22
 
 ### Fixed
