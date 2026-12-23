@@ -215,6 +215,8 @@ export async function generateGraphFunction(
       await checkpoint(record);
       break;
     }
+    // Pair each repair request only with the immediately preceding response.
+    previousProgram = null;
     try {
       const rawProgram = reasoningData(response);
       record.responseHash = semanticHash(rawProgram);
@@ -247,8 +249,6 @@ export async function generateGraphFunction(
       record.diagnostics = boundedGraphSynthesisDiagnostics([{ code: error instanceof GraphFunctionError ? error.code : error instanceof SyntaxError ? "invalid_json" : "invalid_program",
         category: "compile", action: "repair_program", path: error instanceof GraphFunctionError ? error.context?.path ?? "program" : "program", message: record.feedback[0],
         details: { ...(error instanceof GraphFunctionError ? error.context : {}), output: input.template.output, inputs: input.template.inputs } }]);
-      // Never retain oversized or non-JSON provider output in the next request.
-      if (record.responseHash === null) previousProgram = null;
     }
     feedback = record.feedback;
     diagnostics = record.diagnostics;

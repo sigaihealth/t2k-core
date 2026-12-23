@@ -99,6 +99,9 @@ references, unused steps, invalid signatures, incompatible relationship endpoint
 and unsupported property types are rejected before execution. Inputs require exact
 declared fields. Supported values are strings, finite numbers, safe integers,
 booleans, and string lists. Unknown type names are errors, not inferred aliases.
+An integer literal in the safe range can fill either an `integer` or a `number`
+output. Fractional literals and numbers outside the safe integer range require
+a `number` output.
 
 This first interpreter implements a chain of relational operations, not arbitrary
 programs or a general query language. Projection preserves multiplicity; aggregation
@@ -150,9 +153,9 @@ The existing intermediate row budget applies before any paths are collapsed.
 Distinct work charges its step, each input row, every merged supporting claim and
 issue (including duplicates), and a deterministic `n * ceil(log2(max(1, n)))`
 allowance for each canonical sort, independent of the engine's sort algorithm. Exceeding a bound
-fails execution rather than returning a truncated answer. Existing programs
-without distinct retain their function and execution-result hashes; the changed
-executable build requires normal host revalidation.
+fails execution rather than returning a truncated answer. The introduction of
+distinct preserved the hashes of programs without that operator. See the
+receipt corrections below when revalidating a newer executable build.
 
 ## Snapshot and evidence semantics
 
@@ -169,7 +172,9 @@ accepted values and active disputes also remain unresolved. Negative property
 claims do not invent a positive value. A current supported negative relation can
 exclude an edge; contradictory positive and negative edges remain unresolved.
 Explicit validity intervals and observation times are evaluated at the pinned
-`asOf` time, with no ambient clock.
+`asOf` time, with no ambient clock. The clock has millisecond resolution.
+Extra zero padding is valid. A nonzero digit beyond millisecond precision
+causes an `invalid_timestamp` error.
 
 A definitively false condition excludes a row even when another condition is
 unknown. A potentially feasible row with unresolved inputs prevents a complete
@@ -191,6 +196,25 @@ Each result includes:
 Inspected claims stay in the audit trail even when their status or freshness
 prevents them from supporting a completed value. Supporting ids and row derivations
 include only the accepted evidence used to establish that value.
+
+### Receipt corrections after Core 0.7.0
+
+- Traversal records inspected retracted, expired and future edges in the step
+  trace and considered evidence. These edges cannot establish a path.
+- A filter exclusion cites the supporting claims of the comparisons that
+  failed. For example, the crew's capacity and the job's required hours explain
+  a capacity failure. A passing availability check remains considered evidence.
+  An exclusion by a negative edge cites the negative edge itself.
+- Aggregates retain evidence for membership in the input collection. Numeric
+  aggregates also cite the projected field they consume. Count uses only row
+  membership. All projected fields are still inspected and unresolved inputs
+  still require review.
+- Projection uses canonical field order so reordering a JSON object preserves
+  intermediate traces even when multiple properties are missing.
+
+These corrections can change affected result and evaluation hashes. Preserve
+historical receipts, review exact evidence sets and exclusion labels, and
+rerun the pinned cases on the new build before using its receipts.
 
 The host authenticates actors, authorizes the snapshot, checks source provenance,
 and enforces later governance transitions. Hashes establish internal consistency,
@@ -223,13 +247,14 @@ V2 replaces ambiguous `requiredClaimIds` with explicit evidence roles:
   "value": [{ "crewId": "crew-a" }],
   "evidence": {
     "supportingClaimIds": ["crew-a.available"],
-    "consideredClaimIds": ["crew-b.available"],
-    "exclusions": [{ "entityIds": ["crew-b"], "claimIds": ["crew-b.available"] }],
+    "consideredClaimIds": ["crew-c.available"],
+    "exclusions": [{ "entityIds": ["crew-c"], "claimIds": ["crew-c.available"] }],
     "rows": [{ "row": { "crewId": "crew-a" }, "claimIds": ["crew-a.available"] }]
   }
 }
 ```
 
+In this example, crew A was available and crew C failed the availability check.
 All four arrays are required and, by default, assert subsets, so an empty array
 means no assertion for that role. Supporting claims must support the completed answer;
 merely inspecting a claim or using it to exclude another row does not qualify.
@@ -248,9 +273,9 @@ supporting claim-id set, the considered claim-id set, or both:
 ```json
 {
   "supportingClaimIds": ["crew-a.available"],
-  "consideredClaimIds": ["crew-a.available", "crew-b.available"],
+  "consideredClaimIds": ["crew-a.available", "crew-c.available"],
   "claimSetMatching": { "supporting": "exact", "considered": "exact" },
-  "exclusions": [{ "entityIds": ["crew-b"], "claimIds": ["crew-b.available"] }],
+  "exclusions": [{ "entityIds": ["crew-c"], "claimIds": ["crew-c.available"] }],
   "rows": [{ "row": { "crewId": "crew-a" }, "claimIds": ["crew-a.available"] }]
 }
 ```
@@ -488,6 +513,8 @@ for compatibility; a provider adapter can transmit this context instead and must
 check its actual serialized envelope and schema limits before dispatch.
 
 Repair requests include bounded structured diagnostics with total/omitted counts.
+The `previousProgram` field refers only to the immediately preceding attempt.
+When that response cannot be decoded into a bounded program, it is null.
 They distinguish status/scalar/row differences (including duplicate multiplicity),
 forbidden rows, supporting/considered/exclusion/per-row evidence, data issues and
 compile failures with step locations. Complete development failure receipts remain

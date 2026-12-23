@@ -15,13 +15,33 @@ rules in the versioned specification.
   `GRAPH_GENERATION_RESOURCE_LIMIT_INSTRUCTIONS`; reviewed labels and template
   limits remain fixed through generation and repair.
 
+### Fixed
+
+- Require compatible reward contracts, units, learning modes and logged action
+  probabilities throughout replay. Bind training and holdout evidence to the
+  evaluation and recheck it at promotion, deployment and rollback.
+- Reject malformed access rules, invalid declarations, ambiguous version and
+  relationship resolution, and required context without usable source evidence.
+- Reconcile equivalent property names together, preserve distinct dotted names,
+  detect conflicting idempotency records and validate effective match thresholds.
+- Reject timestamps that lose precision at millisecond resolution. Canonicalize
+  projection diagnostics and distinguish inspected claims from failed conditions
+  and the specific inputs to aggregates in graph receipts.
+- Accept safe integer literals for integer outputs and clear stale program
+  context on generation retries. Refresh workspace dependencies and the MCP
+  mapping adapter.
+
 ### Compatibility
 
-- This is an additive opt-in extension of `t2k.graph-evaluation.v2`. Normal cases
-  retain their canonical bytes, suite/report hashes, run records and generation
-  requests. Older evaluators reject resource-limit labels; adoption requires
+- The resource-limit extension alone preserves ordinary `t2k.graph-evaluation.v2`
+  cases. Older evaluators reject resource-limit labels. Adoption requires
   newly reviewed, pinned contracts and normal executable-build revalidation.
   Interpreter limits, runtime result statuses and artifact versions are unchanged.
+- The correctness fixes can change graph receipts and compiled mapping hashes.
+  Review affected fixtures and re-pin compiled mappings before rollout. Retain
+  historical scores and receipts. Re-evaluate legacy proposals and create a new
+  candidate for a previously staged version without bound evidence. See the
+  [Core migration notes](packages/core/README.md#replay-migration).
 - The claim-indexing work predictor now applies only to executed evaluation
   targets. Unexecuted training input declarations retain graph, type, argument,
   input-budget and disjointness validation; indexing-heavy metadata previously

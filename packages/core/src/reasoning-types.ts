@@ -108,6 +108,7 @@ export interface GraphExclusion {
   stepId: string;
   bindings: Record<string, string>;
   reason: string;
+  /** Evidence for failed comparisons or a negative edge. Other inspected claims remain in result.evidence. */
   claimIds: string[];
 }
 

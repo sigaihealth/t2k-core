@@ -55,6 +55,21 @@ describe("typed graph function compilation", () => {
     expect(capture(() => compile(badType)).code).toBe("type_mismatch");
   });
 
+  it("accepts safe integer literals for integer and numeric projections without narrowing other numbers", () => {
+    const program = makeFunction(hash);
+    const field = { literal: 1 };
+    program.steps = [program.steps[0], { id: "options", op: "project", from: "job", fields: { days: field } }];
+    program.output.fields = { days: "integer" };
+    expect(run(makeGraph(hash), program).value).toEqual([{ days: 1 }]);
+    for (const value of [1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      field.literal = value;
+      expect(capture(() => compile(program)).code).toBe("type_mismatch");
+    }
+    field.literal = 1;
+    program.output.fields.days = "number";
+    expect(run(makeGraph(hash), program).value).toEqual([{ days: 1 }]);
+  });
+
   it.each([
     ["ontology_mismatch", (definition: any) => { definition.ontologyResolutionHash = "0".repeat(64); }],
     ["unknown_function", (definition: any) => { definition.functionRef = "unknown:function"; }],
@@ -115,6 +130,30 @@ describe("evidence-bearing graph execution", () => {
     expect(run(original)).toEqual(first);
   });
 
+  it("replays the same trace and result when missing projection fields are reordered", () => {
+    const program = makeFunction(hash);
+    const fields = {
+      hours: { binding: "job", property: refs.job + ".hours" },
+      skill: { binding: "job", property: refs.job + ".skill" },
+    };
+    program.steps = [program.steps[0], { id: "options", op: "project", from: "job", fields }];
+    program.output.fields = { hours: "number", skill: "string" };
+    const graph = makeGraph(hash);
+    graph.claims = graph.claims.filter((claim: any) => !["job-1.hours", "job-1.skill"].includes(claim.claimId));
+    const first = run(graph, program);
+    expect(first.status).toBe("needs_review");
+    expect(first.issues).toHaveLength(2);
+    program.steps[1].fields = { skill: fields.skill, hours: fields.hours };
+    expect(run(graph, program)).toEqual(first);
+  });
+
+  it("rejects times whose sub-millisecond ordering would otherwise be lost", () => {
+    const graph = makeGraph(hash);
+    graph.claims[0].observedAt = "2026-09-05T12:00:00.000900Z";
+    expect(capture(() => run(graph)).code).toBe("invalid_timestamp");
+    expect(capture(() => run({ ...makeGraph(hash), asOf: "2026-09-05T12:00:00.000100Z" })).code).toBe("invalid_timestamp");
+  });
+
   it("keeps ignored claims in the audit trail without treating them as supporting evidence", () => {
     const graph = makeGraph(hash);
     const accepted = graph.claims.find((claim: any) => claim.claimId === "crew-a.capacity_hours")!;
@@ -172,6 +211,14 @@ describe("evidence-bearing graph execution", () => {
     expect(run(graph).supportingClaimIds).toContain("route-a-second-source");
     graph.claims.push({ ...structuredClone(relation), claimId: "route-a-denied", polarity: "negative" });
     expect(run(graph)).toMatchObject({ status: "needs_review", value: null });
+  });
+
+  it("cites only the negative edge when excluding an otherwise reachable entity", () => {
+    const graph = makeGraph(hash);
+    graph.claims.find((claim: any) => claim.claimId === "route-a.crew-a").polarity = "negative";
+    const result = run(graph);
+    expect(result.exclusions.find((item) => item.bindings.crew === "crew-a")?.claimIds).toEqual(["route-a.crew-a"]);
+    expect(result.evidence.map((claim) => claim.claimId)).toContain("job-1.route-a");
   });
 
   it("rejects cross-graph, version, time, hash, and argument mismatches", () => {
@@ -237,6 +284,26 @@ describe("evidence-bearing graph execution", () => {
         expect(run(makeGraph(hash, "empty_routes"), definition)).toMatchObject({ status: "needs_review", value: null });
       }
     });
+
+  it.each(["count", "sum", "min", "max", "mean"])("limits %s evidence to row membership and the consumed field", (operation) => {
+    const definition = makeFunction(hash);
+    definition.steps[4].fields = {
+      hours: { binding: "job", property: refs.job + ".hours" },
+      note: { binding: "job", property: refs.job + ".note" },
+    };
+    // Omit the capacity test so hours can only contribute via the projection.
+    definition.steps[3].all.splice(2, 1);
+    definition.steps.push({ id: "total", op: "aggregate", from: "options", operation,
+      ...(operation === "count" ? {} : { field: "hours" }) });
+    definition.return = "total";
+    definition.output = { kind: "scalar", valueType: "number" };
+    const result = run(makeGraph(hash), definition);
+    expect(result.status).toBe("complete");
+    expect(result.evidence.map((item) => item.claimId)).toEqual(expect.arrayContaining(["job-1.hours", "job-1.note"]));
+    expect(result.supportingClaimIds).toEqual(expect.arrayContaining(["crew-a.available", "job-1.route-b"]));
+    expect(result.supportingClaimIds).not.toContain("job-1.note");
+    expect(result.supportingClaimIds.includes("job-1.hours")).toBe(operation !== "count");
+  });
 });
 
 describe("computed graph task evaluation", () => {
@@ -320,6 +387,41 @@ describe("computed graph task evaluation", () => {
     expect(evaluate(suite).status).toBe("passed");
     unresolved.expected.evidence.supportingClaimIds.push("crew-a.available");
     expect(capture(() => evaluate(suite)).code).toBe("invalid_contract");
+  });
+
+  it("requires exact considered labels to include inspected inactive edges without using them as support", () => {
+    const suite = makeSuite(hash);
+    const item = suite.cases[0];
+    const original = run(item.graph);
+    const link = item.graph.claims.find((claim: any) => claim.claimId === "job-1.route-a");
+    const ignored = [
+      { ...link, claimId: "expired-route", validUntil: item.graph.asOf },
+      { ...link, claimId: "future-route", validFrom: "2026-09-05T15:00:00Z" },
+      { ...link, claimId: "withdrawn-route", status: "retracted" },
+    ];
+    item.graph.claims.push(...ignored);
+    const result = run(item.graph);
+    const ids = ignored.map((claim) => claim.claimId);
+    expect(result.trace[1].claimIds).toEqual(expect.arrayContaining(ids));
+    expect(result.value).toEqual(original.value);
+    expect(result.supportingClaimIds).toEqual(original.supportingClaimIds);
+    const evidence = item.expected.evidence;
+    evidence.claimSetMatching = { considered: "exact" };
+    evidence.consideredClaimIds = original.evidence.map((entry) => entry.claimId);
+    expect(evaluate(suite).status).toBe("failed");
+    evidence.consideredClaimIds.push(...ids);
+    expect(evaluate(suite).status).toBe("passed");
+  });
+
+  it("rejects an exclusion justified with a passing condition on the same entity", () => {
+    const suite = makeSuite(hash);
+    const evidence = suite.cases[0].expected.evidence;
+    evidence.consideredClaimIds = ["crew-b.available"];
+    expect(evaluate(suite).status).toBe("passed");
+    evidence.exclusions[0].claimIds = ["crew-b.available"];
+    const result = evaluate(suite);
+    expect(result.status).toBe("failed");
+    expect(result.candidate.failures[0].reasons).toContain("Required exclusion evidence did not establish the designated exclusion.");
   });
 
   it("requires one matching row derivation and one matching exclusion instead of pooled evidence", () => {

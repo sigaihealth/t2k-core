@@ -151,6 +151,7 @@ import {
   canonicalSourceMappingHash,
   executeSourceMapping,
   parseOntologyPackManifest,
+  type OntologyPackSourceMapping,
 } from "@t2kai/core";
 import { compileOntologyPackSet } from "@t2kai/core/compiler";
 
@@ -168,7 +169,11 @@ const compilation = parsedPack
 if (!parsedPack || compilation?.status !== "valid") {
   throw new Error("The ontology pack is not executable");
 }
-const mapping = parsedPack.sourceMappings[0];
+const mapping = compilation.definitions.find((item) =>
+  item.definitionKind === "source_mapping" &&
+  item.ontologyId === parsedPack.ontologyId &&
+  item.localId === registrySelection.mappingId
+)?.body as unknown as OntologyPackSourceMapping | undefined;
 if (!mapping?.fieldMappings?.length) {
   throw new Error("The source mapping is descriptive, not executable");
 }
@@ -249,6 +254,13 @@ source drift required by the selected policy. Compile the containing pack
 before execution: a mapping may use only identity properties declared by its
 target object or an inherited object type.
 
+Pin the hash of the reviewed compiled mapping. The compiler can supply
+`resolvedTargetProperty` to distinguish inherited references and dotted local
+IDs. This metadata belongs to the compiled output only. Validate manifests
+before compilation and keep mapping selection under host control. For
+timestamps, only fractions exactly representable in milliseconds are accepted.
+For example, `.123000Z` is valid and `.123001Z` is rejected.
+
 An idempotency key alone is not proof of replay. `duplicate` status requires a
 prior accepted record with the same key, source payload hash, and canonical
 output hash. A changed payload or output under a reused key is rejected; a
@@ -262,6 +274,12 @@ proposal. It checks each receipt's internal hash consistency, canonical-output
 binding, field-to-receipt provenance binding, and identity-to-field agreement
 before considering a value. Rejected, quarantined, duplicate, structurally
 invalid, or internally contradictory inputs cannot win.
+
+Reconciliation groups equivalent property references on the mapped object.
+It preserves a unanimous source spelling when unambiguous and uses the local
+ID for mixed spellings. Evidence retains the original references. Conflicting
+concurrent uses of one idempotency key, ambiguous uncompiled references and
+inconsistent namespaces require review and prevent selection.
 
 ```ts
 import { reconcileCanonicalRecords } from "@t2kai/core";
@@ -345,6 +363,12 @@ complete rule set (including invalid rules), effective thresholds, and invalid
 rule count to `inputHash`, `rulesHash`, and `decisionHash` so reordered but
 semantically identical evidence produces the same proposal. Any invalid rule or
 blank entity key prohibits automatic matching.
+
+The resolver validates the effective pair after applying defaults of 0.9
+for automatic matching and 0.5 for review. A higher review threshold than
+the automatic threshold prevents automatic matching. The lead over a runner-up
+must be positive and at least the ambiguity margin after rounding the difference
+to 15 significant digits.
 
 ## Evaluate Purpose-Limited Access
 
@@ -489,6 +513,22 @@ Guardrail failures remain terminal evidence: the business `scalarReward` stays
 `null` so objectives cannot trade off a violated guardrail, while the separate
 `evaluationReward` receives a fixed `-1` penalty and replay fails any candidate
 that reproduces the violating action.
+
+### Replay migration
+
+Log `behaviorProbability` for every `contextual_bandit` and `sequential_rl`
+recommendation. Explicitly supply 1 for a known deterministic action.
+Historical recommendations with a stored 1 and no record of explicit logging
+are ineligible for those modes. Keep the original observations and scores.
+
+Training and held-out episodes must have compatible units, the same reward
+specification and learning mode, and a current assessment bound to their
+observations. Versions may differ within the same policy family. Promotion
+requires a passing evaluation bound to that evidence. Earlier failed
+evaluations still block promotion. Re-evaluate pending candidates that only
+have legacy passes. For an already staged candidate lacking that binding,
+create a new candidate and version, evaluate it and repeat human approval.
+Deployment and rollback to promoted versions recheck the evidence.
 
 ### Persist reconciliation review and lineage
 

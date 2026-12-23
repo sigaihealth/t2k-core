@@ -70,6 +70,8 @@ export interface CanonicalFieldProvenance {
 
 export interface CanonicalFieldValue {
   propertyRef: string;
+  /** Compiler-resolved local id for inherited or compound identifiers. */
+  resolvedTargetProperty?: string;
   value: JsonValue;
   conflictPolicy: OntologyPackSourceFieldMapping["conflictPolicy"];
   provenance: CanonicalFieldProvenance;
@@ -156,6 +158,8 @@ export interface CanonicalReconciliationIssue {
 export interface CanonicalReconciliationEvidence {
   receiptHash: string;
   receiptAuthorityRef: string;
+  /** Original target spelling when a proposal combines aliases. */
+  sourcePropertyRef?: string;
   provenance: CanonicalFieldProvenance;
 }
 
@@ -331,6 +335,33 @@ function isNamespacedId(value: unknown): value is string {
   return isNonblankString(value) && NAMESPACED_ID.test(value);
 }
 
+function validResolvedProperty(raw: string, resolved: unknown) {
+  return (
+    resolved === undefined ||
+    (isNamespacedId(resolved) &&
+      (raw === resolved || raw.endsWith("." + resolved)))
+  );
+}
+
+// Scope aliases to the mapped object. Never strip arbitrary dotted prefixes
+// or collapse the same suffix across unrelated classes.
+function propertyId(object: string, raw: string, resolved?: string): string {
+  if (resolved !== undefined) return resolved;
+  const local = object.slice(object.lastIndexOf(":") + 1);
+  for (const prefix of [object + ".", local + "."]) {
+    if (raw.startsWith(prefix)) return raw.slice(prefix.length);
+  }
+  if (object === local) {
+    const separator = raw.indexOf(":" + object + ".");
+    if (separator > 0) return raw.slice(separator + object.length + 2);
+  }
+  return raw;
+}
+
+function fieldId(record: FederatedCanonicalRecord, field: CanonicalFieldValue) {
+  return propertyId(record.objectRef, field.propertyRef, field.resolvedTargetProperty);
+}
+
 function sourcePathIsSafe(path: string) {
   return (
     SAFE_PATH.test(path) &&
@@ -375,6 +406,7 @@ function isExecutableFieldMapping(
     typeof value.sourcePath === "string" &&
     sourcePathIsSafe(value.sourcePath) &&
     isNamespacedId(value.targetProperty) &&
+    validResolvedProperty(value.targetProperty, value.resolvedTargetProperty) &&
     typeof value.required === "boolean" &&
     Array.isArray(normalizations) &&
     new Set(normalizations).size === normalizations.length &&
@@ -848,18 +880,18 @@ export function executeSourceMapping(
     );
   }
 
-  const targetCounts = new Map<string, number>();
+  const firstTarget = new Map<string, string>();
+  const duplicateTargets = new Set<string>();
   for (const field of fieldMappings) {
-    targetCounts.set(
-      field.targetProperty,
-      (targetCounts.get(field.targetProperty) ?? 0) + 1
-    );
+    const id = propertyId(objectRef, field.targetProperty, field.resolvedTargetProperty);
+    const first = firstTarget.get(id);
+    if (first !== undefined) {
+      duplicateTargets.add(first);
+      duplicateTargets.add(field.targetProperty);
+    } else {
+      firstTarget.set(id, field.targetProperty);
+    }
   }
-  const duplicateTargets = new Set(
-    [...targetCounts]
-      .filter(([, count]) => count > 1)
-      .map(([targetProperty]) => targetProperty)
-  );
   for (const targetProperty of duplicateTargets) {
     issues.push(
       issue(
@@ -1165,6 +1197,8 @@ export function executeSourceMapping(
     const normalized = applyValueMap(normalization.value, field.valueMap);
     fields.push({
       propertyRef: field.targetProperty,
+      ...(field.resolvedTargetProperty === undefined
+        ? {} : { resolvedTargetProperty: field.resolvedTargetProperty }),
       value: cloneJson(normalized),
       conflictPolicy: field.conflictPolicy,
       provenance: {
@@ -1536,6 +1570,7 @@ function isCanonicalFieldShape(value: unknown): value is CanonicalFieldValue {
     isRecord(value) &&
     typeof value.propertyRef === "string" &&
     value.propertyRef.trim().length > 0 &&
+    validResolvedProperty(value.propertyRef, value.resolvedTargetProperty) &&
     isSerializableJsonValue(value.value) &&
     CONFLICT_POLICIES.has(
       value.conflictPolicy as OntologyPackSourceFieldMapping["conflictPolicy"]
@@ -1686,6 +1721,7 @@ export function reconcileCanonicalRecords(
     .sort(compareCanonicalStrings);
   const includedResults: ExecuteSourceMappingResult[] = [];
   const includedReceiptHashes = new Set<string>();
+  const replayKeys = new Map<string, SourceMappingReceipt>();
 
   for (const rawResult of normalizedResults) {
     const candidateReceiptHash = unknownReceiptHash(rawResult);
@@ -1807,15 +1843,15 @@ export function reconcileCanonicalRecords(
       ([left], [right]) => compareCanonicalStrings(left, right)
     );
     let identityContractValid = true;
-    const fieldCounts = new Map<string, number>();
+    const fieldCounts = new Map<string, { ref: string; count: number }>();
     for (const field of result.canonicalRecord.fields) {
-      fieldCounts.set(
-        field.propertyRef,
-        (fieldCounts.get(field.propertyRef) ?? 0) + 1
-      );
+      const id = fieldId(result.canonicalRecord, field);
+      const item = fieldCounts.get(id) ?? { ref: field.propertyRef, count: 0 };
+      item.count++;
+      fieldCounts.set(id, item);
     }
-    for (const [propertyRef, count] of [...fieldCounts.entries()].sort(
-      ([left], [right]) => compareCanonicalStrings(left, right)
+    for (const { ref: propertyRef, count } of [...fieldCounts.values()].sort(
+      (left, right) => compareCanonicalStrings(left.ref, right.ref)
     )) {
       if (count <= 1) continue;
       identityContractValid = false;
@@ -1898,6 +1934,18 @@ export function reconcileCanonicalRecords(
       );
       continue;
     }
+    // Parallel mappers may have evaluated the same key before either write.
+    // Conflicts must fail here just as they do with prior accepted records.
+    const prior = replayKeys.get(result.receipt.idempotencyKey);
+    if (prior && (prior.sourcePayloadHash !== result.receipt.sourcePayloadHash ||
+      prior.canonicalOutputHash !== result.receipt.canonicalOutputHash)) {
+      issues.push(reconciliationIssue(
+        "conflicting_idempotency_key_reuse", "error",
+        "One idempotency key has conflicting payload or canonical output hashes.",
+        null, receiptHash
+      ));
+    }
+    replayKeys.set(result.receipt.idempotencyKey, result.receipt);
     includedReceiptHashes.add(receiptHash);
     includedResults.push(result);
     if (result.receipt.humanReviewRequired) {
@@ -1913,9 +1961,68 @@ export function reconcileCanonicalRecords(
     }
   }
 
+  // Only after receipt, identity and provenance checks, group spelling variants
+  // on the same object. Keep an existing spelling when every input agrees.
+  const aliases = new Map<string, Set<string>>();
+  const referenceIds = new Map<string, string>();
+  const qualifiers = new Set<string>();
+  const unverified = new Set<string>();
+  for (const { canonicalRecord: record } of includedResults) {
+    for (const field of record.fields) {
+      const id = fieldId(record, field);
+      const previous = referenceIds.get(field.propertyRef);
+      if (!isNamespacedId(id) || (previous !== undefined && previous !== id)) {
+        issues.push(reconciliationIssue(
+          "ambiguous_property_id", "error",
+          "A property spelling must resolve to one nonblank property identifier.",
+          field.propertyRef
+        ));
+      }
+      referenceIds.set(field.propertyRef, id);
+      const refs = aliases.get(id) ?? new Set<string>();
+      refs.add(field.propertyRef);
+      aliases.set(id, refs);
+      if (!field.resolvedTargetProperty && field.propertyRef === id && id.includes(".")) {
+        unverified.add(id);
+      } else if (!field.resolvedTargetProperty && field.propertyRef !== id) {
+        const owner = field.propertyRef.slice(0, -id.length - 1);
+        if (owner.includes(":")) qualifiers.add(owner);
+      }
+    }
+  }
+  // A raw ancestor-qualified name may also be a literal dotted property.
+  // Without compiler metadata there is no safe way to choose between them.
+  for (const ref of unverified) {
+    if (aliases.has(ref.slice(ref.lastIndexOf(".") + 1))) {
+      issues.push(reconciliationIssue(
+        "ambiguous_property_id", "error",
+        "A dotted target overlaps a local property. Use the compiled mapping to resolve it.", ref
+      ));
+    }
+  }
+  if (qualifiers.size > 1) {
+    issues.push(reconciliationIssue(
+      "ambiguous_property_namespace", "error",
+      "Qualified properties refer to different objects. Supply compiled mappings."
+    ));
+  }
+  function proposalKey(record: FederatedCanonicalRecord, field: CanonicalFieldValue) {
+    const id = fieldId(record, field);
+    // A qualified spelling can itself be a distinct dotted local id. Reserve
+    // canonical keys before preserving a unanimous source spelling.
+    return aliases.get(id)?.size === 1 && !aliases.has(field.propertyRef)
+      ? field.propertyRef : id;
+  }
+  function proposalIdentity(record: FederatedCanonicalRecord) {
+    return Object.fromEntries(
+      record.fields
+        .filter((field) => Object.hasOwn(record.identity, field.propertyRef))
+        .map((field) => [proposalKey(record, field), field.value])
+    );
+  }
   let objectRef = includedResults[0]?.canonicalRecord.objectRef ?? "";
   let identity: Record<string, JsonValue> = includedResults[0]
-    ? cloneJson(includedResults[0].canonicalRecord.identity)
+    ? proposalIdentity(includedResults[0].canonicalRecord)
     : {};
   let objectMismatch = false;
   let identityMismatch = false;
@@ -1961,7 +2068,7 @@ export function reconcileCanonicalRecords(
           )
         );
       }
-      if (canonicalJson(result.canonicalRecord.identity) !== identityJson) {
+      if (canonicalJson(proposalIdentity(result.canonicalRecord)) !== identityJson) {
         identityMismatch = true;
         issues.push(
           reconciliationIssue(
@@ -1989,13 +2096,14 @@ export function reconcileCanonicalRecords(
   >();
   for (const result of includedResults) {
     for (const field of result.canonicalRecord.fields) {
-      const entries = fieldsByProperty.get(field.propertyRef) ?? [];
+      const key = proposalKey(result.canonicalRecord, field);
+      const entries = fieldsByProperty.get(key) ?? [];
       entries.push({
         field,
         receiptHash: result.receipt.receiptHash,
         authorityRef: result.receipt.authorityRef,
       });
-      fieldsByProperty.set(field.propertyRef, entries);
+      fieldsByProperty.set(key, entries);
     }
   }
 
@@ -2038,6 +2146,7 @@ export function reconcileCanonicalRecords(
         const evidence: CanonicalReconciliationEvidence = {
           receiptHash,
           receiptAuthorityRef: authorityRef,
+          ...(field.propertyRef === propertyRef ? {} : { sourcePropertyRef: field.propertyRef }),
           provenance: structuredClone(field.provenance),
         };
         candidate.evidence.set(canonicalJson(evidence), evidence);
@@ -2472,11 +2581,7 @@ export function resolveEntityCandidates(
     !isValidUnitThreshold(rawAmbiguityMargin)
       ? 1
       : 0) +
-    (isValidUnitThreshold(rawAutomaticThreshold) &&
-    isValidUnitThreshold(rawReviewThreshold) &&
-    rawReviewThreshold > rawAutomaticThreshold
-      ? 1
-      : 0);
+    (requestedReviewThreshold > automaticThreshold ? 1 : 0);
   const thresholds = {
     automaticMatch: automaticThreshold,
     review: reviewThreshold,
@@ -2506,6 +2611,9 @@ export function resolveEntityCandidates(
       : rawCandidates,
     rules: normalizedRuleEvidence,
     thresholds,
+    ...(invalidThresholdCount > 0 ? {
+      submittedThresholds: { rawAutomaticThreshold, rawReviewThreshold, rawAmbiguityMargin },
+    } : {}),
   });
   const best = candidates[0] ?? null;
   const runnerUp = candidates[1] ?? null;
@@ -2513,7 +2621,9 @@ export function resolveEntityCandidates(
     best &&
       (!runnerUp ||
         (best.score > runnerUp.score &&
-          best.score - runnerUp.score >= ambiguityMargin))
+          // Compare the margin at 15 significant decimal digits so the
+          // inclusive 1.0 - 0.9 boundary is stable. Never round a tie up.
+          Number((best.score - runnerUp.score).toPrecision(15)) >= ambiguityMargin))
   );
 
   let status: EntityResolutionDecision["status"] = "new_entity";

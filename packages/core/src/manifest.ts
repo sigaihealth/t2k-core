@@ -92,6 +92,8 @@ export type OntologyPackSourceNormalization =
 export interface OntologyPackSourceFieldMapping {
   sourcePath: string;
   targetProperty: string;
+  /** Compiler output only, absent from v1 wire manifests. */
+  resolvedTargetProperty?: string;
   required: boolean;
   normalizations: OntologyPackSourceNormalization[];
   valueMap: JsonObject;
@@ -311,14 +313,94 @@ function normalizedAuthorityReferenceErrors(
   return errors;
 }
 
+// Schema minLength counts whitespace. Reject declarations that trimming
+// would drop before they can weaken a policy, a dependency or a constraint.
+// Descriptive source metadata and free-form extension payloads stay opaque.
+function declarationErrors(value: unknown): OntologyPackManifestValidationError[] {
+  if (!isRecord(value)) return [];
+  const errors: OntologyPackManifestValidationError[] = [];
+  function requireText(text: unknown, path: string) {
+    if (!readString(text)) {
+      errors.push({ path, keyword: "nonblank", message: "must contain nonblank text" });
+    }
+  }
+  function checkList(list: unknown, path: string) {
+    if (Array.isArray(list)) {
+      list.forEach((item, index) => requireText(item, `${path}/${index}`));
+    }
+  }
+  function declarations(
+    items: unknown,
+    path: string,
+    keys: string[],
+    check?: (record: Record<string, unknown>, path: string) => void
+  ) {
+    if (!Array.isArray(items)) return;
+    items.forEach((item, index) => {
+      const at = `${path}/${index}`;
+      if (!isRecord(item)) {
+        errors.push({ path: at, keyword: "type", message: "must be a declaration" });
+        return;
+      }
+      for (const key of keys) requireText(item[key], `${at}/${key}`);
+      check?.(item, at);
+    });
+  }
+  declarations(value.extends, "/extends", ["ontologyId", "version"]);
+  declarations(value.contextDimensions, "/contextDimensions", ["id", "description"], (item, at) => {
+    checkList(item.allowedValues, `${at}/allowedValues`);
+  });
+  declarations(value.objectTypes, "/objectTypes", ["id", "family"], (item, at) => {
+    checkList(item.identity, `${at}/identity`);
+    declarations(item.properties, `${at}/properties`, ["id", "valueType"]);
+  });
+  declarations(value.canonicalLinks, "/canonicalLinks", ["link", "use"]);
+  declarations(value.authorityModel, "/authorityModel", ["domain", "authority", "status"]);
+  declarations(value.validationRules, "/validationRules", ["id", "target", "assertion", "message"]);
+  declarations(value.openSemanticQuestions, "/openSemanticQuestions", ["id", "question"]);
+  checkList(value.normalizationRules, "/normalizationRules");
+  declarations(value.decisionTemplates, "/decisionTemplates", ["id", "question"], (item, at) => {
+    for (const field of ["requiredContext", "requiredFacts", "alternatives", "criteria",
+      "policies", "allowedActionProposals", "outcomeMeasures"]) {
+      checkList(item[field], `${at}/${field}`);
+    }
+    const contract = item.learningContract;
+    if (!isRecord(contract)) return;
+    const path = `${at}/learningContract`;
+    checkList(contract.observationSchedule, `${path}/observationSchedule`);
+    checkList(contract.terminalConditions, `${path}/terminalConditions`);
+    const dimensions = new Set<string>();
+    declarations(contract.rewardSpec, `${path}/rewardSpec`, ["measureRef", "observationWindow"], (dimension, location) => {
+      if (Object.hasOwn(dimension, "unit")) requireText(dimension.unit, `${location}/unit`);
+      if (Object.hasOwn(dimension, "label")) requireText(dimension.label, `${location}/label`);
+      const identity = JSON.stringify([readString(dimension.measureRef), readString(dimension.observationWindow)]);
+      if (dimensions.has(identity)) {
+        errors.push({
+          path: location, keyword: "uniqueItems",
+          message: "must not duplicate a measure and observation window after trimming",
+        });
+      }
+      dimensions.add(identity);
+    });
+  });
+  return errors;
+}
+
 /** Validate a current T2K manifest and its normalization invariants. */
 export function validateOntologyPackManifest(
   value: unknown
 ): OntologyPackManifestValidationResult {
   const schemaValid = ontologyPackValidator(value);
   const errors = schemaValid
-    ? normalizedAuthorityReferenceErrors(value)
+    ? [...declarationErrors(value), ...normalizedAuthorityReferenceErrors(value)]
     : (ontologyPackValidator.errors ?? []).map(formatValidationError);
+  if (schemaValid && isRecord(value) && !readString(value.manifestVersion).startsWith("1.")) {
+    errors.push({
+      path: "/manifestVersion",
+      keyword: "version",
+      message: "must use a supported v1 manifest version",
+    });
+  }
   return {
     valid: schemaValid && errors.length === 0,
     errors,
@@ -488,18 +570,15 @@ export function parseOntologyPackManifest(
     return null;
   }
 
-  const manifestType = readString(value.manifestType);
-  const dialect: OntologyPackDialect = manifestType ? "t2k" : "transferos-legacy";
-
-  if (manifestType && manifestType !== ONTOLOGY_PACK_MANIFEST_TYPE) {
+  const current = Object.hasOwn(value, "manifestType");
+  if (current && value.manifestType !== ONTOLOGY_PACK_MANIFEST_TYPE) {
     return null;
   }
-
-  if (manifestType && !options.allowLegacyT2kSchema) {
-    const validation = validateOntologyPackManifest(value);
-    if (!validation.valid) {
-      return null;
-    }
+  const dialect: OntologyPackDialect = current ? "t2k" : "transferos-legacy";
+  if (current && !options.allowLegacyT2kSchema) {
+    if (!validateOntologyPackManifest(value).valid) return null;
+  } else if (declarationErrors(value).length > 0) {
+    return null;
   }
 
   const manifestVersion = readString(value.manifestVersion);
@@ -557,7 +636,7 @@ export function parseOntologyPackManifest(
 
   return {
     dialect,
-    manifestType: manifestType || "transferos.legacy-ontology-manifest",
+    manifestType: current ? ONTOLOGY_PACK_MANIFEST_TYPE : "transferos.legacy-ontology-manifest",
     manifestVersion,
     ontologyVersion: ontologyVersion || manifestVersion,
     ontologyId,

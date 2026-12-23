@@ -1,5 +1,5 @@
 import { compileOntologyPackSet, semanticHash, type CompiledOntologyDefinition } from "./compiler.js";
-import { array, deepFreeze, identifier, object, reasoningData, requireCondition } from "./reasoning-input.js";
+import { array, compatibleType, deepFreeze, identifier, object, reasoningData, requireCondition } from "./reasoning-input.js";
 import type { GraphGenerationContract, GraphGenerationRequest } from "./reasoning-generation.js";
 import type { GraphValueType } from "./reasoning-types.js";
 
@@ -128,20 +128,23 @@ const enumSchema = (values: readonly string[]): Schema => ({ type: "string", enu
 export function graphGenerationProgramSchema(input: Pick<GraphGenerationRequest, "ontology" | "template" | "trainingCases" | "requirements">): Schema {
   const context = graphGenerationOntologyContext(input);
   const refs = (kind: CompiledOntologyDefinition["definitionKind"]) => context.definitions.filter((item) => item.definitionKind === kind).map((item) => item.definitionKey);
-  const argumentsFor = (types?: GraphValueType[]) => Object.entries(input.template.inputs).filter(([, type]) => !types || types.includes(type)).map(([name]) => name);
+  const accepts = (type: GraphValueType, types?: GraphValueType[]) =>
+    !types || types.some((expected) => compatibleType(type, expected));
+  const argumentsFor = (types?: GraphValueType[]) => Object.entries(input.template.inputs).filter(([, type]) => accepts(type, types)).map(([name]) => name);
   function operand(types?: GraphValueType[]): Schema {
     const choices: Schema[] = [];
     const args = argumentsFor(types);
     if (args.length) choices.push(strictObject({ argument: enumSchema(args) }));
     const literal: Schema[] = [];
     if (!types || types.includes("string")) literal.push(stringSchema());
-    if (!types || types.some((type) => type === "number" || type === "integer")) literal.push({ type: "number" });
+    if (!types || types.includes("number")) literal.push({ type: "number" });
+    else if (types.includes("integer")) literal.push({ type: "integer", minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER });
     if (!types || types.includes("boolean")) literal.push({ type: "boolean" });
     if (!types || types.includes("string_list")) literal.push({ type: "array", items: stringSchema() });
     if (literal.length) choices.push(strictObject({ literal: literal.length === 1 ? literal[0] : { anyOf: literal } }));
     if (!types || types.includes("string")) choices.push(strictObject({ entity: stringSchema() }));
     const properties = context.definitions.filter((item) => item.definitionKind === "property" &&
-      (!types || types.includes(item.body.valueType as GraphValueType) || types.includes("number") && item.body.valueType === "integer"))
+      accepts(item.body.valueType as GraphValueType, types))
       .map((item) => item.definitionKey);
     if (properties.length) choices.push(strictObject({ binding: stringSchema(), property: enumSchema(properties) }));
     return choices.length === 1 ? choices[0] : { anyOf: choices };

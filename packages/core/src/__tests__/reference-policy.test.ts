@@ -4,7 +4,6 @@ import {
   aggregatePolicyRewards,
   evaluateReferencePolicy,
   evaluateReferenceReplay,
-  ReferencePolicyError,
 } from "../reference-policy.js";
 
 const baseline = {
@@ -122,25 +121,37 @@ describe("reference policy", () => {
     expect(result.candidate.guardrailViolations).toBe(1);
   });
 
-  it("requires logged propensities for bandit and sequential episodes", () => {
-    expect(() =>
-      evaluateReferenceReplay({
+  it.each(["contextual_bandit", "sequential_rl"] as const)(
+    "requires explicit logged probabilities for %s even for JSON input",
+    (learningMode) => {
+      const episodes = Array.from({ length: 100 }, (_, index) => ({
+        episodeId: `episode-${index}`,
+        state: { metrics: { margin: 0.18 } },
+        loggedAction: index % 4 ? "raise_price" : "hold",
+        scalarReward: index % 4 ? 0.4 : 0.55,
+        learningMode,
+        behaviorProbability: index % 4 ? 0.75 : 0.25,
+        guardrailViolation: false,
+      }));
+      const replay = (input: unknown) => evaluateReferenceReplay({
         candidateSpecification: candidate,
         baselineSpecification: baseline,
-        episodes: [
-          {
-            episodeId: "episode-bandit",
-            state: { metrics: { margin: 0.18 } },
-            loggedAction: "raise_price",
-            scalarReward: 0.5,
-            learningMode: "contextual_bandit",
-            behaviorProbability: null,
-            guardrailViolation: false,
-          },
-        ],
-      })
-    ).toThrow(ReferencePolicyError);
-  });
+        episodes: JSON.parse(JSON.stringify(input)),
+      });
+      expect(replay(episodes).status).toBe("failed");
+      expect(replay(episodes).estimatedImprovement).toBeCloseTo(-0.15);
+      for (const value of [null, undefined, 0, 1.1]) {
+        const missing = episodes.map((episode) => ({
+          ...episode,
+          behaviorProbability: value,
+        }));
+        expect(() => replay(missing)).toThrow(/probability/);
+      }
+      expect(replay([{ ...episodes[0], behaviorProbability: 1 }]).sampleSize).toBe(1);
+      expect(() => replay([{ ...episodes[0], learningMode: undefined }]))
+        .toThrow(/learning mode/);
+    }
+  );
 
   it("rejects blank, duplicate, and conflicting replay episode IDs", () => {
     const episode = {
