@@ -2528,6 +2528,273 @@ describePostgres("Postgres reference lifecycle", () => {
     expect(snapshot.eventChain.valid).toBe(true);
   });
 
+  it("binds training and replay to the source reward contract and learning mode", async () => {
+    const policyKey = "delay-replay";
+    await lifecycle.createPolicy({ policyKey, label: "Dispatch delay", decisionType: policyKey }, proposer);
+    const specification = { referencePolicy: { rules: [], defaultAction: "hold" } };
+    const deploy = async (
+      version: string,
+      maximum: number,
+      mode: DecisionLearningContract["mode"]
+    ) => {
+      const contract: DecisionLearningContract = {
+        ...learningContract,
+        mode,
+        rewardSpec: [{
+          ...rewardSpec[1]!,
+          measureRef: "dispatch.delay",
+          label: "Dispatch delay",
+          maximum,
+          required: true,
+          unit: "minutes",
+        }],
+      };
+      await lifecycle.createPolicyVersion(policyKey, {
+        policyVersion: version,
+        learningMode: mode,
+        specification,
+        rewardSpec: contract.rewardSpec,
+        rationale: "Exercise a frozen decision contract.",
+      }, proposer);
+      await lifecycle.acceptPolicyVersion(policyKey, version, "Independent review", reviewer);
+      const source = await lifecycle.deployPolicyVersion(policyKey, version, reviewer);
+      return { contract, source };
+    };
+    const episode = async (contract: DecisionLearningContract, key: string) => {
+      const context = await lifecycle.createDecisionContext({
+        contextKey: key,
+        question: "Hold dispatch?",
+        decisionType: policyKey,
+        stateSnapshot: { facts: [{ objectValue: 0.2 }] },
+        objective: { minimize: "dispatch.delay" },
+        learningContract: contract,
+      }, proposer);
+      if (contract.mode !== "supervised_feedback") {
+        await expect(lifecycle.recommend(context.contextKey, {
+          recommendationKey: key,
+        }, proposer)).rejects.toThrow(/probability/);
+      }
+      const recommendation = await lifecycle.recommend(key, {
+        recommendationKey: key,
+        behaviorProbability: 1,
+      }, proposer);
+      const authorization = await lifecycle.authorizeRecommendation(
+        recommendation.id, { rationale: "Approve synthetic hold." }, reviewer
+      );
+      const opened = await lifecycle.openEpisode({
+        episodeKey: key,
+        contextKey: key,
+        authorizedDecisionId: authorization.id,
+        externalEffect: false,
+      }, proposer);
+      const observation = {
+        measureRef: "dispatch.delay",
+        observedValue: 20,
+        observationWindow: "7d",
+        sourceRefs: ["fixture://dispatch/delay"],
+        observedAt: "2026-01-01T00:00:00Z",
+      };
+      await expect(lifecycle.recordObservation(opened.id, {
+        ...observation, observedValue: 1, unit: "hours",
+      }, proposer)).rejects.toThrow(/unit/);
+      const stored = await lifecycle.recordObservation(opened.id, observation, proposer);
+      expect(stored.unit).toBe("minutes");
+      const assessment = await lifecycle.assessReward(opened.id, { assessmentKey: key }, rewardEngine);
+      expect(assessment.lifecycleStatus).toBe(
+        contract.rewardSpec[0]!.maximum! < 20 ? "guardrail_violation" : "complete"
+      );
+      await lifecycle.closeEpisode(opened.id, "Independent closure", reviewer);
+      return { id: opened.id, recommendationId: recommendation.id };
+    };
+    const older = await deploy("1.0.0", 25, "supervised_feedback");
+    const old = await episode(older.contract, "delay-25min");
+    const tighter = await deploy("2.0.0", 15, "supervised_feedback");
+    const current = await episode(tighter.contract, "delay-15min");
+    const propose = (source: ReferencePolicyVersionRecord, id: string) =>
+      lifecycle.createCandidate({
+        candidateKey: "delay-candidate-" + source.id,
+        policyKey,
+        sourcePolicyVersionId: source.id,
+        proposedPolicyVersion: source.policyVersion.replace(/0$/, "1"),
+        proposedSpecification: specification,
+        trainingEpisodeIds: [id],
+        rationale: "Test compatibility before reuse.",
+      }, proposer);
+    await expect(propose(tighter.source, old.id)).rejects.toThrow(/training.*contract/);
+    const candidate = await propose(tighter.source, current.id);
+    await expect(lifecycle.evaluateCandidate(candidate.id, {
+      evaluationKey: "delay-replay-old",
+      holdoutEpisodeIds: [old.id],
+    }, evaluator)).rejects.toThrow(/holdout.*contract/);
+    await expect(lifecycle.evaluateCandidate(candidate.id, {
+      evaluationKey: "delay-replay-overlap",
+      holdoutEpisodeIds: [current.id.toUpperCase()],
+    }, evaluator)).rejects.toThrow(/disjoint/);
+    for (const [version, mode] of [
+      ["3.0.0", "contextual_bandit"],
+      ["4.0.0", "sequential_rl"],
+    ] as const) {
+      const changed = await deploy(version, 15, mode);
+      await expect(propose(changed.source, current.id)).rejects.toThrow(/learning mode/);
+      const logged = await episode(changed.contract, "delay-" + mode);
+      const legacy = await episode(changed.contract, "delay-legacy-" + mode);
+      await pool.query(
+        "UPDATE t2k_reference.recommendations SET reasoning_trace = '{}'::jsonb WHERE id = $1",
+        [legacy.recommendationId]
+      );
+      await expect(propose(changed.source, legacy.id)).rejects.toThrow(/probability/);
+      const trial = await propose(changed.source, logged.id);
+      await expect(lifecycle.evaluateCandidate(trial.id, {
+        evaluationKey: "delay-replay-" + mode,
+        holdoutEpisodeIds: [current.id],
+      }, evaluator)).rejects.toThrow(/learning mode/);
+    }
+  });
+
+  it("requires a fresh bound pass and rechecks the exact assessments before deployment", async () => {
+    const candidate = await lifecycle.createCandidate({
+      candidateKey: "candidate:replay-binding",
+      policyKey: "harborlight-dispatch",
+      sourcePolicyVersionId: baselineVersion.id,
+      proposedPolicyVersion: "1.3.1",
+      proposedSpecification: candidateSpecification,
+      trainingEpisodeIds,
+      rationale: "Review an earlier evaluation under the updated runtime.",
+    }, proposer);
+    const evaluate = (evaluationKey: string) => lifecycle.evaluateCandidate(
+      candidate.id, { evaluationKey, holdoutEpisodeIds }, evaluator
+    );
+    const promote = () => lifecycle.promoteCandidate(candidate.id, {
+      reviewRationale: "Stage only after independent evaluation.", deploy: false,
+    }, promoter);
+    const old = await evaluate("legacy-pass");
+    await pool.query(
+      "UPDATE t2k_reference.policy_evaluations SET metrics = metrics - 'evidenceHash' WHERE id = $1",
+      [old.id]
+    );
+    await expect(promote()).rejects.toThrow(/bound replay evidence/);
+    const fresh = await evaluate("bound-pass");
+    expect(fresh.metrics.evidenceHash).toMatch(/^[0-9a-f]{64}$/);
+    await pool.query(
+      "UPDATE t2k_reference.policy_evaluations SET lifecycle_status = 'failed' WHERE id = $1",
+      [old.id]
+    );
+    await expect(promote()).rejects.toThrow(/any evaluation has failed/);
+    await pool.query(
+      "UPDATE t2k_reference.policy_evaluations SET lifecycle_status = 'passed' WHERE id = $1",
+      [old.id]
+    );
+    const trainingId = trainingEpisodeIds[0]!;
+    const oldObservation = await pool.query(
+      "SELECT id, unit FROM t2k_reference.episode_observations WHERE decision_episode_id = $1",
+      [trainingId]
+    );
+    const { id, unit } = oldObservation.rows[0]!;
+    await pool.query(
+      "UPDATE t2k_reference.episode_observations SET unit = 'percent' WHERE id = $1",
+      [id]
+    );
+    try {
+      await expect(promote()).rejects.toThrow(/reward contract/);
+    } finally {
+      await pool.query("UPDATE t2k_reference.episode_observations SET unit = $2 WHERE id = $1", [id, unit]);
+    }
+    const staged = await promote();
+    await pool.query(
+      "UPDATE t2k_reference.reasoning_policy_versions SET reward_spec = '[]'::jsonb WHERE id = $1",
+      [staged.policyVersion.id]
+    );
+    try {
+      await expect(lifecycle.deployPromotion(staged.promotion.id, reviewer))
+        .rejects.toThrow(/evaluated policy version/);
+    } finally {
+      await pool.query(
+        "UPDATE t2k_reference.reasoning_policy_versions SET reward_spec = $2 WHERE id = $1",
+        [staged.policyVersion.id, JSON.stringify(staged.policyVersion.rewardSpec)]
+      );
+    }
+    // A later assessment with the same contract and observation set is still
+    // different evidence from the one that the human evaluator inspected.
+    const replacementId = randomUUID();
+    await pool.query(
+      `INSERT INTO t2k_reference.reward_assessments (
+         id, decision_episode_id, assessment_key, reward_spec_hash, observation_set_hash,
+         dimensions, scalar_reward, evaluation_reward, attribution,
+         lifecycle_status, assessed_by_actor_type, assessed_by_actor_id, assessed_at
+       )
+       SELECT $1, decision_episode_id, 'later', reward_spec_hash, observation_set_hash,
+              dimensions, scalar_reward, evaluation_reward, attribution,
+              lifecycle_status, assessed_by_actor_type, assessed_by_actor_id, NOW() + INTERVAL '1 day'
+       FROM t2k_reference.reward_assessments WHERE decision_episode_id = $2 LIMIT 1`,
+      [replacementId, holdoutEpisodeIds[0]]
+    );
+    try {
+      await expect(lifecycle.deployPromotion(staged.promotion.id, reviewer))
+        .rejects.toThrow(/same replay evidence/);
+      expect((await lifecycle.getActivePolicy("operations.dispatch_overflow"))?.version.id)
+        .toBe(baselineVersion.id);
+    } finally {
+      await pool.query("DELETE FROM t2k_reference.reward_assessments WHERE id = $1", [replacementId]);
+    }
+  });
+
+  it("checks the promoted rollback target before changing any active version", async () => {
+    const deploy = async (
+      version: string,
+      source: ReferencePolicyVersionRecord,
+      proposedSpecification: typeof candidateSpecification
+    ) => {
+      const candidate = await lifecycle.createCandidate({
+        candidateKey: "rollback-target:" + version,
+        policyKey: "harborlight-dispatch",
+        sourcePolicyVersionId: source.id,
+        proposedPolicyVersion: version,
+        proposedSpecification,
+        trainingEpisodeIds,
+        rationale: "Test consecutive promotions.",
+      }, proposer);
+      const replay = await lifecycle.evaluateCandidate(candidate.id, {
+        evaluationKey: "rollback-target:" + version,
+        holdoutEpisodeIds,
+      }, evaluator);
+      expect(replay.lifecycleStatus).toBe("passed");
+      const deployed = await lifecycle.promoteCandidate(candidate.id, {
+        reviewRationale: "Independently approved for deployment.",
+      }, promoter);
+      return { ...deployed, replay };
+    };
+    const prior = await deploy("1.3.2", baselineVersion, {
+      referencePolicy: { rules: [], defaultAction: "hold", evaluation },
+    });
+    const current = await deploy("1.3.3", prior.policyVersion, candidateSpecification);
+    const rollback = () => lifecycle.rollbackPromotion(
+      current.promotion.id, "Restore the previous candidate.", rollbackReviewer
+    );
+    const activeId = async () =>
+      (await lifecycle.getActivePolicy("operations.dispatch_overflow"))?.version.id;
+    const before = await lifecycle.verifyEventChain();
+    await pool.query(
+      "UPDATE t2k_reference.policy_evaluations SET metrics = metrics - 'evidenceHash' WHERE id = $1",
+      [prior.replay.id]
+    );
+    try {
+      await expect(rollback()).rejects.toThrow(/bound replay evidence/);
+      expect(await activeId()).toBe(current.policyVersion.id);
+      expect(await lifecycle.verifyEventChain()).toEqual(before);
+    } finally {
+      await pool.query(
+        "UPDATE t2k_reference.policy_evaluations SET metrics = $2 WHERE id = $1",
+        [prior.replay.id, JSON.stringify(prior.replay.metrics)]
+      );
+    }
+    await rollback();
+    expect(await activeId()).toBe(prior.policyVersion.id);
+    await lifecycle.rollbackPromotion(
+      prior.promotion.id, "Restore the human-approved baseline.", rollbackReviewer
+    );
+    expect(await activeId()).toBe(baselineVersion.id);
+  });
+
   it("does not record v2 when a required reconciliation constraint is missing", async () => {
     await pool.query(
       "DELETE FROM t2k_reference.schema_migrations WHERE version = 2"

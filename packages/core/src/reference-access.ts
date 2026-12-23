@@ -316,7 +316,8 @@ export function evaluatePurposeLimitedAccess(
   let reasonCode: PurposeLimitedAccessReceipt["reasonCode"] = "default_deny";
   let reason = "No active allow rule matched; default deny applies.";
   let matchedRuleId: string | null = null;
-  const invalidShapeRule = sortedRules.find((rule) => !validRuleShape(rule));
+  // A malformed JSON element can itself be null, false, 0 or an empty string.
+  const invalidRuleIndex = sortedRules.findIndex((rule) => !validRuleShape(rule));
   const invalidTimeRule = sortedRules.find((rule) => {
     if (!validRuleShape(rule)) return false;
     const hasEffectiveFrom = rule.effectiveFrom !== undefined;
@@ -345,12 +346,10 @@ export function evaluatePurposeLimitedAccess(
   } else if (requestedAt === null) {
     reasonCode = "invalid_request_time";
     reason = "The request time is invalid; access fails closed.";
-  } else if (
-    !policyShapeValid ||
-    invalidShapeRule
-  ) {
+  } else if (!policyShapeValid || invalidRuleIndex !== -1) {
+    const invalidShapeRule = sortedRules[invalidRuleIndex];
     reasonCode = "invalid_policy_rule";
-    reason = invalidShapeRule
+    reason = invalidRuleIndex !== -1
       ? `Policy rule ${
           isRecord(invalidShapeRule) &&
           typeof invalidShapeRule.ruleId === "string" &&

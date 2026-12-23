@@ -808,6 +808,22 @@ describe("source integration", () => {
     );
   });
 
+  it("never truncates an event or its watermark across a late-arrival boundary", () => {
+    const run = (event: string, watermark: string) => executeSourceMapping({
+      mapping: sourceMapping,
+      envelope: envelope({ ...sourcePayload, eventTime: "2026-08-29T17:00:00." + event + "Z" }),
+      latestAcceptedEventTime: "2026-08-29T17:00:00." + watermark + "Z",
+    }).receipt;
+    expect(run("000100", "000900")).toMatchObject({
+      status: "rejected", issues: expect.arrayContaining([
+        expect.objectContaining({ code: "invalid_event_time" }),
+        expect.objectContaining({ code: "invalid_latest_accepted_event_time" }),
+      ]),
+    });
+    expect(run("001000", "002")).toMatchObject({ status: "quarantined", lateArrival: true });
+    expect(run("002", "002000")).toMatchObject({ status: "mapped", lateArrival: false });
+  });
+
   it("rejects calendar-overflow source timestamps", () => {
     const invalidPayload = {
       ...sourcePayload,
@@ -952,6 +968,19 @@ describe("source integration", () => {
         }),
       ])
     );
+  });
+
+  it("rejects a second source path targeting an alias of an existing field", () => {
+    const mapping = structuredClone(sourceMapping);
+    mapping.fieldMappings!.push({
+      ...mapping.fieldMappings![1], sourcePath: "$.otherId", targetProperty: "external_id",
+    });
+    const result = executeSourceMapping({
+      mapping, envelope: envelope({ ...sourcePayload, otherId: "other" }),
+    });
+    expect(result.receipt.status).toBe("rejected");
+    expect(result.canonicalRecord.identity).toEqual({});
+    expect(result.receipt.issues.some((i) => i.code === "duplicate_target_property_mapping")).toBe(true);
   });
 
   it("rejects malformed and duplicate raw identity contracts", () => {
@@ -1317,6 +1346,107 @@ describe("source integration", () => {
 });
 
 describe("canonical record reconciliation", () => {
+  function aliasResult(prefix: string, fullName: string, inherited = false) {
+    const mapping = structuredClone(sourceMapping);
+    mapping.object = "person";
+    mapping.fieldMappings = mapping.fieldMappings!.map((field) => {
+      const id = field.targetProperty.split(".")[1];
+      return {
+        ...field, targetProperty: prefix + id,
+        ...(inherited ? { resolvedTargetProperty: id } : {}),
+      };
+    });
+    mapping.targetIdentity = [prefix + "external_id"];
+    const result = executeSourceMapping({
+      mapping, envelope: envelope({ ...sourcePayload, fullName }),
+    });
+    expect(result.receipt.status).toBe("mapped");
+    return result;
+  }
+
+  it.each(["person.", "benefits:person.", "benefits:parent."])(
+    "routes conflicts on %s aliases to review and retains every source spelling",
+    (prefix) => {
+      const results = [
+        aliasResult("", "A"), aliasResult(prefix, "B", prefix === "benefits:parent."),
+      ];
+      const input = { results, authorityPolicy: reconciliationAuthorityPolicy };
+      const proposed = reconcileCanonicalRecords(input);
+      expect(proposed).toEqual(reconcileCanonicalRecords({ ...input, results: [...results].reverse() }));
+      expect(proposed).toMatchObject({
+        status: "needs_review", humanReviewRequired: true, identity: { external_id: "AB-123" },
+      });
+      expect(proposed.fields).toHaveLength(4);
+      const name = field(proposed, "display_name");
+      expect(name).toMatchObject({ status: "needs_review", selectedValue: null });
+      expect(name.candidates).toHaveLength(2);
+      expect(name.candidates.find((c) => c.value === "B")!.evidence[0]).toMatchObject({
+        sourcePropertyRef: prefix + "display_name", provenance: { sourcePath: "$.fullName" },
+      });
+      expect(field(proposed, "external_id").candidates[0].evidence).toHaveLength(2);
+    }
+  );
+
+  it("does not combine different qualified namespaces under an unqualified object", () => {
+    const results = [aliasResult("first:person.", "A"), aliasResult("other:person.", "A")];
+    const proposal = reconcileCanonicalRecords({ results, authorityPolicy: reconciliationAuthorityPolicy });
+    expect(proposal.status).toBe("rejected");
+    expect(proposal.issues.some((issue) => issue.code === "ambiguous_property_namespace")).toBe(true);
+    expect(proposal.fields.every((f) => f.selectedValue === null)).toBe(true);
+  });
+
+  it("rejects unresolved ancestor aliases instead of accepting a second unrelated value", () => {
+    const results = [aliasResult("", "A"), aliasResult("benefits:parent.", "B")];
+    const proposal = reconcileCanonicalRecords({ results, authorityPolicy: reconciliationAuthorityPolicy });
+    expect(proposal.status).toBe("rejected");
+    expect(proposal.issues.some((issue) => issue.code === "ambiguous_property_id")).toBe(true);
+    expect(proposal.fields.every((f) => f.selectedValue === null)).toBe(true);
+  });
+
+  it("preserves distinct compiled dotted ids whose last segments coincide", () => {
+    const mapping = structuredClone(sourceMapping);
+    mapping.fieldMappings![0].targetProperty = "benefits:person.address.name";
+    mapping.fieldMappings![0].resolvedTargetProperty = "address.name";
+    mapping.fieldMappings![2].targetProperty = "benefits:person.name";
+    const mapped = executeSourceMapping({ mapping, envelope: envelope() });
+    const proposal = reconcileCanonicalRecords({
+      results: [mapped], authorityPolicy: reconciliationAuthorityPolicy,
+    });
+    expect(proposal.status).toBe("proposed");
+    expect(field(proposal, "benefits:person.address.name").selectedValue).toBe("Ada Lovelace");
+    expect(field(proposal, "benefits:person.name").selectedValue).toBe("alleged");
+  });
+
+  it("reserves dotted local ids before preserving unrelated qualified spellings", () => {
+    const results = ["benefits:person.", "parent."].map((prefix) => {
+      const mapping = structuredClone(sourceMapping);
+      mapping.fieldMappings![0].targetProperty = "person.name";
+      mapping.fieldMappings![2].targetProperty = prefix + "person.name";
+      mapping.fieldMappings![2].resolvedTargetProperty = "person.name";
+      return executeSourceMapping({ mapping, envelope: envelope() });
+    });
+    const input = { results, authorityPolicy: reconciliationAuthorityPolicy };
+    const proposal = reconcileCanonicalRecords(input);
+    expect(proposal).toEqual(reconcileCanonicalRecords({ ...input, results: [...results].reverse() }));
+    expect(proposal.status).toBe("proposed");
+    expect(field(proposal, "name").selectedValue).toBe("Ada Lovelace");
+    expect(field(proposal, "person.name").selectedValue).toBe("alleged");
+  });
+
+  it("rejects concurrently mapped conflicting evidence for the same idempotency key", () => {
+    const results = ["A", "B"].map((displayName) => reconciliationResult({
+      recordKey: "same-message", authorityRef: "authority:master", displayName,
+      conflictPolicy: "preserve_all",
+    }));
+    expect(results[0].receipt.idempotencyKey).toBe(results[1].receipt.idempotencyKey);
+    const input = { results, authorityPolicy: reconciliationAuthorityPolicy };
+    const proposal = reconcileCanonicalRecords(input);
+    expect(proposal.status).toBe("rejected");
+    expect(proposal.issues.some((issue) => issue.code === "conflicting_idempotency_key_reuse")).toBe(true);
+    expect(proposal.fields.every((f) => f.selectedValue === null)).toBe(true);
+    expect(proposal).toEqual(reconcileCanonicalRecords({ ...input, results: [...results].reverse() }));
+  });
+
   it("rejects prototype-backed authority policies before selection or hashing", () => {
     class PrototypeAuthorityPolicy implements CanonicalAuthorityPolicy {
       get policyId() { return "benefits:prototype-policy"; }
@@ -2312,6 +2442,28 @@ describe("canonical record reconciliation", () => {
 });
 
 describe("entity resolution", () => {
+  it("validates explicit and defaulted threshold pairs before linking", () => {
+    const common = {
+      sourceEntityKey: "case", identifiers: { a: "A", b: "B" },
+      candidates: [{ entityKey: "one", identifiers: { a: "A" } }],
+      rules: [{ identifier: "a", weight: 9 }, { identifier: "b", weight: 1 }],
+    };
+    for (const controls of [
+      { reviewThreshold: 0.95 }, { reviewThreshold: 0.95, automaticMatchThreshold: 0.9 },
+      { automaticMatchThreshold: 0.4 },
+    ]) {
+      expect(resolveEntityCandidates({ ...common, ...controls })).toMatchObject({
+        status: "needs_review", invalidThresholdCount: 1, humanReviewRequired: true,
+      });
+    }
+    expect(resolveEntityCandidates({ ...common, reviewThreshold: 0.9 }).status).toBe("matched");
+    const combined = {
+      ...common, candidates: [...common.candidates, { entityKey: "two", identifiers: common.identifiers }],
+    };
+    expect(resolveEntityCandidates({ ...combined, ambiguityMargin: 0.1 }).status).toBe("matched");
+    expect(resolveEntityCandidates({ ...combined, ambiguityMargin: 0.100001 }).status).toBe("needs_review");
+  });
+
   const rules = [
     {
       identifier: "beneficiary_id",

@@ -219,10 +219,14 @@ describe("bounded entity distinct execution", () => {
     expect(replayed).toEqual(expected);
   });
 
-  it("preserves existing function and result hashes for programs without distinct", () => {
+  it("preserves the pre-distinct function hash and pins the corrected exclusion receipt", () => {
     const original = makeFunction(hash);
     expect(compile(original).functionHash).toBe("0a77db8ca42b309e9d6f7cc0fe753eb43b9a9bd941cc27b3e9a6869f9955dc3e");
-    expect(run(makeGraph(hash), original).resultHash).toBe("ccbb2ecbce3e85c95d664caa81643e0498a70d42e914f546fc42b81ede8055b5");
+    const result = run(makeGraph(hash), original);
+    expect(result.exclusions.map((item) => item.claimIds)).toEqual([
+      ["crew-b.capacity_hours", "job-1.hours"], ["crew-c.available"],
+    ]);
+    expect(result.resultHash).toBe("afd97a5d494790a92afb4ef4a86e4b016dadaa8c1a8a29d54867a5ef73329beb");
   });
 });
 

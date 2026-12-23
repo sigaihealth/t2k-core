@@ -4,6 +4,38 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
+## [0.8.0] - 2026-12-22
+
+Core 0.8.0, MCP 0.5.0 and create-t2k 0.6.0 share an exact Core dependency.
+Both generated profiles use the new runtime. The integration hub selects
+its mapping from the deployment compiler output.
+
+### Fixed
+
+- Require compatible reward contracts, units, learning modes and logged action
+  probabilities throughout replay. Bind training and holdout evidence to the
+  evaluation and recheck it at promotion, deployment and rollback.
+- Reject malformed access rules, invalid declarations, ambiguous version and
+  relationship resolution, and required context without usable source evidence.
+- Reconcile equivalent property names together, preserve distinct dotted names,
+  detect conflicting idempotency records and validate effective match thresholds.
+- Reject timestamps that lose precision at millisecond resolution. Canonicalize
+  projection diagnostics and distinguish inspected claims from failed conditions
+  and the specific inputs to aggregates in graph receipts.
+- Accept safe integer literals for integer outputs and clear stale program
+  context on generation retries. Refresh workspace dependencies and the MCP
+  mapping adapter.
+
+### Compatibility
+
+- The correctness fixes can change graph receipts and compiled mapping hashes.
+  Review affected fixtures and re-pin compiled mappings before rollout. Retain
+  historical scores and receipts. Re-evaluate legacy proposals and create a new
+  candidate for a previously staged version without bound evidence. See the
+  [Core migration notes](packages/core/README.md#replay-migration).
+- [Release and upgrade guidance](docs/releases/0.8.0.md) covers timestamp
+  precision, action probabilities and changes to replay eligibility.
+
 ## [0.7.0] - 2026-09-12
 
 ### Added

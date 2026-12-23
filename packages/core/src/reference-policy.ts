@@ -1,5 +1,10 @@
 import { canonicalJson, compareCanonicalStrings } from "./compiler.js";
-import type { DecisionLearningMode, JsonObject, JsonValue } from "./types.js";
+import {
+  DECISION_LEARNING_MODES,
+  type DecisionLearningMode,
+  type JsonObject,
+  type JsonValue,
+} from "./types.js";
 
 export const REFERENCE_POLICY_OPERATORS = [
   "eq",
@@ -428,10 +433,16 @@ export function evaluateReferenceReplay(input: {
         `Episode ${episode.episodeId} does not have a finite scalar reward.`
       );
     }
+    if (!DECISION_LEARNING_MODES.includes(episode.learningMode)) {
+      throw new ReferencePolicyError(
+        `Episode ${episode.episodeId} has an invalid learning mode.`
+      );
+    }
     if (
       (episode.learningMode === "contextual_bandit" ||
         episode.learningMode === "sequential_rl") &&
-      episode.behaviorProbability === null
+      (!Object.hasOwn(episode, "behaviorProbability") ||
+        episode.behaviorProbability == null)
     ) {
       throw new ReferencePolicyError(
         `Episode ${episode.episodeId} requires a behavior probability in (0, 1].`

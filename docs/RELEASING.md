@@ -64,15 +64,13 @@ Use complete prerelease versions in signed tags, for example
 `core-v0.5.0-rc.1`. A successful RC must leave existing `latest` tags unchanged.
 Record both `next` and `latest` with `npm view <package> dist-tags --json`.
 
-Core 0.7.0 is a Core-only release, as was Core 0.6.0. Only `core-v0.7.0` is
-tagged and published for this release. MCP and scaffold source pins track Core
-0.7.0 to preserve the exact-Core package smoke gates, but their package versions
-and published artifacts remain unchanged.
-Their next publication requires new package versions and the normal separate
-signed tags; do not republish the existing MCP 0.4.0 or create-t2k 0.5.0 versions.
-Use `npm install @t2kai/core@0.7.0` for exact evidence claim-set evaluation and
-the existing distinct operator; the published MCP/scaffolder commands continue
-to resolve their original Core 0.5.0.
+Core 0.8.0 updates the adapter and generated applications together. Publish
+`core-v0.8.0`, verify its registry artifact, then publish `mcp-v0.5.0` and
+`create-t2k-v0.6.0` in sequence. Verify that both resolve exactly Core 0.8.0.
+The [release notes](releases/0.8.0.md) cover consumer migration.
+
+Core 0.6.0 and 0.7.0 were Core-only releases. The previous MCP 0.4.0
+and create-t2k 0.5.0 artifacts still select Core 0.5.0.
 
 ## Core build identity
 

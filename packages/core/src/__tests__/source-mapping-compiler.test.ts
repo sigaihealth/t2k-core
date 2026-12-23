@@ -386,3 +386,79 @@ describe("source-mapping compiler integrity", () => {
     }
   });
 });
+
+describe("compiled source property identities", () => {
+  function inherited(redeclare: boolean) {
+    const pack = baseManifest();
+    const child = {
+      ...pack.objectTypes[0], id: "recipient", specializes: "person", identity: [],
+      properties: redeclare ? pack.objectTypes[0].properties : [],
+    };
+    pack.objectTypes.push(child);
+    pack.sourceMappings[0].object = child.id;
+    return pack;
+  }
+
+  it("handles qualified inherited properties and redeclarations as one effective target", () => {
+    for (const redeclare of [true, false]) {
+      const pack = inherited(redeclare);
+      const mapping = pack.sourceMappings[0];
+      mapping.targetIdentity = ["benefits:person.person_id"];
+      mapping.fieldMappings[0].targetProperty = mapping.targetIdentity[0];
+      const result = compile(pack);
+      expect(result.status).toBe("valid");
+      const body = result.definitions.find((item) => item.definitionKind === "source_mapping")!.body;
+      expect(body.fieldMappings).toEqual([{
+        ...mapping.fieldMappings[0], resolvedTargetProperty: "person_id",
+      }]);
+      expect(mapping.fieldMappings[0]).not.toHaveProperty("resolvedTargetProperty");
+      mapping.fieldMappings.push({
+        ...mapping.fieldMappings[0], sourcePath: "$.other", targetProperty: "person_id",
+      });
+      mapping.targetIdentity.push("person_id");
+      const conflicting = compile(pack);
+      expect(conflicting.status).toBe("invalid");
+      expect(conflicting.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining([
+        "duplicate_source_mapping_identity", "duplicate_source_mapping_target",
+      ]));
+    }
+  });
+
+  it("rejects ambiguous aliases regardless of property declaration order", () => {
+    const pack = baseManifest();
+    const fields = pack.objectTypes[0].properties;
+    fields.push({ ...fields[1], id: "person.display_name" });
+    const mapping = pack.sourceMappings[0];
+    mapping.fieldMappings.push({
+      ...mapping.fieldMappings[0], targetProperty: "person.display_name", sourcePath: "$.name",
+    });
+    for (let order = 0; order < 2; order++) {
+      const result = compile(pack);
+      expect(result.status).toBe("invalid");
+      expect(result.diagnostics.map((d) => d.code)).toContain("ambiguous_source_mapping_property");
+      fields.reverse();
+    }
+  });
+
+  it("preserves the full declared dotted or namespaced id in compiled output only", () => {
+    for (const id of ["address.city", "profile:name"]) {
+      const pack = baseManifest();
+      const fields = pack.objectTypes[0].properties;
+      fields.push({ ...fields[1], id });
+      const mapping = pack.sourceMappings[0];
+      mapping.fieldMappings.push({
+        ...mapping.fieldMappings[0], targetProperty: "benefits:person." + id, sourcePath: "$.name",
+      });
+      const result = compile(pack);
+      expect(result.status).toBe("valid");
+      const body = result.definitions.find((item) => item.definitionKind === "source_mapping")!.body;
+      expect(body.fieldMappings).toEqual([
+        mapping.fieldMappings[0], { ...mapping.fieldMappings[1], resolvedTargetProperty: id },
+      ]);
+      Object.assign(mapping.fieldMappings[1], { resolvedTargetProperty: "name" });
+      expect(parseOntologyPackManifest(pack)).toBeNull();
+      const legacy = parseOntologyPackManifest(pack, { allowLegacyT2kSchema: true });
+      expect(legacy?.sourceMappings[0].fieldMappings![1]).not.toHaveProperty("resolvedTargetProperty");
+    }
+  });
+});

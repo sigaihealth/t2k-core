@@ -400,6 +400,7 @@ const sourceFieldMappingSchema = z
   .object({
     sourcePath: nonBlankStringSchema,
     targetProperty: safeNonBlankObjectKeySchema,
+    resolvedTargetProperty: safeNonBlankObjectKeySchema.optional(),
     required: z.boolean(),
     normalizations: z.array(sourceNormalizationSchema),
     valueMap: z.record(
@@ -421,6 +422,11 @@ const sourceMappingSchema = z
     acceptedAuthorityRefs: nonEmptyNormalizedUniqueStringsSchema.optional(),
     sourceSchemaVersion: nonBlankStringSchema.optional(),
     fields: z.string().optional(),
+    // The compiler fills absent legacy metadata with empty placeholders.
+    // Spreadsheet selectors remain unsupported by this adapter.
+    sheet: z.literal("").optional(),
+    range: z.literal("").optional(),
+    headers: z.literal("").optional(),
     object: nonBlankStringSchema,
     properties: z.string().optional(),
     transform: z.string().optional(),
@@ -548,6 +554,7 @@ const canonicalFieldProvenanceSchema = z
 const canonicalFieldValueSchema = z
   .object({
     propertyRef: safeNonBlankObjectKeySchema,
+    resolvedTargetProperty: safeNonBlankObjectKeySchema.optional(),
     value: strictJsonValueSchema,
     conflictPolicy: sourceConflictPolicySchema,
     provenance: canonicalFieldProvenanceSchema,

@@ -47,22 +47,21 @@ network, private packs, and customer data are separate products.
   for opt-in lifecycle writes, four non-mutating integration tools, and no
   agent-accessible human-governance transitions.
 
-## Core 0.7 stable release
+## Core 0.8 stable release
 
-`@t2kai/core@0.7.0` adds opt-in exact supporting and considered evidence claim sets
-to experimental graph evaluation, with contradictory-label preflight and bounded
-missing/extra repair diagnostics. Existing cases retain required-subset behavior.
-The separately published `create-t2k@0.5.0` and `@t2kai/mcp@0.4.0` remain on
-Core 0.5.0; this release publishes Core only.
-See the [Core 0.7 release notes](docs/releases/0.7.0.md) and
-[graph-functions API and limits](docs/GRAPH_FUNCTIONS.md).
+Core 0.8.0 checks the reward rules and observations behind a policy before
+promotion and rollback. Equivalent source property names now lead to one
+conflict review. Graph receipts distinguish inspected facts from evidence
+that supports a specific decision. MCP 0.5.0 and create-t2k 0.6.0 pin this
+Core version. Read the [upgrade notes](docs/releases/0.8.0.md) before
+replaying stored assessments or reusing accepted graph functions.
 
 ## Quick Start
 
 Requirements: Node.js 20.10 or newer and npm.
 
 ```bash
-npx create-t2k@0.5.0 my-decision-loop
+npx create-t2k@0.6.0 my-decision-loop
 cd my-decision-loop
 npm start
 ```
@@ -86,7 +85,7 @@ to delete the disposable lifecycle data.
 Generate a governed integration-hub project instead:
 
 ```bash
-npx create-t2k@0.5.0 my-integration-hub --profile integration-hub
+npx create-t2k@0.6.0 my-integration-hub --profile integration-hub
 cd my-integration-hub
 npm start
 ```
@@ -179,7 +178,7 @@ Connect an MCP host without a database or credentials:
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.4.0"]
+      "args": ["-y", "@t2kai/mcp@0.5.0"]
     }
   }
 }
@@ -201,8 +200,8 @@ The canonical npm package is `@t2kai/core`. The namespace mirrors `t2k.ai`;
 the shorter `@t2k` namespace belongs to an unrelated npm user.
 
 ```bash
-npm install @t2kai/core@0.7.0
-npm install @t2kai/mcp@0.4.0
+npm install @t2kai/core@0.8.0
+npm install @t2kai/mcp@0.5.0
 ```
 
 ```ts
@@ -220,7 +219,7 @@ import { compileOntologyPackSet } from "@t2kai/core/compiler";
 import { PostgresReferenceLifecycle } from "@t2kai/core/postgres";
 ```
 
-`@t2kai/core@0.7.0` includes the governed source-mapping,
+`@t2kai/core@0.8.0` includes the governed source-mapping,
 canonical-reconciliation, entity-resolution, and purpose-access exports plus
 the persisted reconciliation review and lineage path documented in the core
 guide.
