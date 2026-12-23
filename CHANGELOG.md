@@ -4,6 +4,15 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
+## [0.8.1] - 2026-12-22
+
+### Fixed
+
+- Graph compilation now accepts valid multi-field source mappings in the same
+  ontology. The validator checks unique JSON values independently of object
+  prototypes and key order. Duplicate fields still fail validation.
+- [Upgrade instructions](docs/releases/0.8.1.md) cover this Core-only patch.
+
 ## [0.8.0] - 2026-12-22
 
 Core 0.8.0, MCP 0.5.0 and create-t2k 0.6.0 share an exact Core dependency.

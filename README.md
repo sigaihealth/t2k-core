@@ -49,11 +49,14 @@ network, private packs, and customer data are separate products.
 
 ## Core 0.8 stable release
 
+Core 0.8.1 fixes graph compilation when an ontology includes a multi-field
+source mapping. See the [patch notes](docs/releases/0.8.1.md) for upgrades.
+
 Core 0.8.0 checks the reward rules and observations behind a policy before
 promotion and rollback. Equivalent source property names now lead to one
 conflict review. Graph receipts distinguish inspected facts from evidence
-that supports a specific decision. MCP 0.5.0 and create-t2k 0.6.0 pin this
-Core version. Read the [upgrade notes](docs/releases/0.8.0.md) before
+that supports a specific decision. MCP 0.5.0 and create-t2k 0.6.0 pin
+Core 0.8.0. Read the [upgrade notes](docs/releases/0.8.0.md) before
 replaying stored assessments or reusing accepted graph functions.
 
 ## Quick Start
@@ -200,7 +203,7 @@ The canonical npm package is `@t2kai/core`. The namespace mirrors `t2k.ai`;
 the shorter `@t2k` namespace belongs to an unrelated npm user.
 
 ```bash
-npm install @t2kai/core@0.8.0
+npm install @t2kai/core@0.8.1
 npm install @t2kai/mcp@0.5.0
 ```
 
@@ -219,7 +222,7 @@ import { compileOntologyPackSet } from "@t2kai/core/compiler";
 import { PostgresReferenceLifecycle } from "@t2kai/core/postgres";
 ```
 
-`@t2kai/core@0.8.0` includes the governed source-mapping,
+`@t2kai/core@0.8.1` includes the governed source-mapping,
 canonical-reconciliation, entity-resolution, and purpose-access exports plus
 the persisted reconciliation review and lineage path documented in the core
 guide.
