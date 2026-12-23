@@ -64,6 +64,10 @@ Use complete prerelease versions in signed tags, for example
 `core-v0.5.0-rc.1`. A successful RC must leave existing `latest` tags unchanged.
 Record both `next` and `latest` with `npm view <package> dist-tags --json`.
 
+Core 0.8.1 is a Core-only patch. Publish only `core-v0.8.1`. The adapter
+and scaffold source pins follow 0.8.1 for local checks. Their published
+versions still use 0.8.0. See the [patch notes](releases/0.8.1.md).
+
 Core 0.8.0 updates the adapter and generated applications together. Publish
 `core-v0.8.0`, verify its registry artifact, then publish `mcp-v0.5.0` and
 `create-t2k-v0.6.0` in sequence. Verify that both resolve exactly Core 0.8.0.

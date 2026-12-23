@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import { canonicalJson, compareCanonicalStrings, stableJsonValue } from "./canonical-json.js";
+export { canonicalJson, compareCanonicalStrings } from "./canonical-json.js";
 
-import type { JsonObject, JsonValue } from "./types.js";
+import type { JsonObject } from "./types.js";
 import {
   parseOntologyPackManifest,
   validateOntologyPackManifest,
@@ -93,38 +95,6 @@ interface SemanticVersion {
   minor: string;
   patch: string;
   prerelease: string | null;
-}
-
-export function compareCanonicalStrings(left: string, right: string) {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function stableJsonValue(value: unknown): JsonValue {
-  if (value === null || typeof value === "string" || typeof value === "boolean") {
-    return value;
-  }
-
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : String(value);
-  }
-
-  if (Array.isArray(value)) {
-    return value.map(stableJsonValue);
-  }
-
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .sort(([left], [right]) => compareCanonicalStrings(left, right))
-        .map(([key, item]) => [key, stableJsonValue(item)])
-    );
-  }
-
-  return String(value);
-}
-
-export function canonicalJson(value: unknown) {
-  return JSON.stringify(stableJsonValue(value));
 }
 
 export function semanticHash(value: unknown) {

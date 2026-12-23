@@ -9,6 +9,8 @@ import {
   type RewardDirection,
 } from "./types.js";
 import { Ajv2020, type ErrorObject } from "ajv/dist/2020.js";
+import { canonicalJson } from "./canonical-json.js";
+import { snapshotJsonData } from "./reference-json-input.js";
 import ontologyPackSchema from "./schema/t2k-ontology-pack.v1.schema.json" with {
   type: "json",
 };
@@ -260,10 +262,37 @@ export interface OntologyPackManifestValidationResult {
   errors: OntologyPackManifestValidationError[];
 }
 
+// Ajv's default object comparison calls valueOf/toString on the data. A
+// graph snapshot has no prototype, and legal value-map keys can shadow
+// either method. Compare JSON values on this validator only. The snapshot
+// retains own data and canonicalization ignores object key order.
+function uniqueJsonItems(required: boolean, items: unknown[]): boolean {
+  if (!required || items.length < 2) return true;
+  if (items.every((item) => typeof item === "string")) {
+    return new Set(items).size === items.length;
+  }
+  const seen = new Set<string>();
+  for (const item of items) {
+    const snapshot = snapshotJsonData(item);
+    if (!snapshot.valid) return false;
+    const key = canonicalJson(snapshot.value);
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
 const ontologyPackValidator = new Ajv2020({
   allErrors: true,
   strict: true,
   validateFormats: false,
+}).removeKeyword("uniqueItems").addKeyword({
+  keyword: "uniqueItems",
+  type: "array",
+  schemaType: "boolean",
+  errors: false,
+  validate: uniqueJsonItems,
+  error: { message: "must not contain duplicate items" },
 }).compile(ontologyPackSchema);
 
 function formatValidationError(

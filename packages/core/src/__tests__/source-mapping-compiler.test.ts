@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import { compileOntologyPackSet } from "../compiler.js";
+import { compileGraphFunction } from "../reasoning.js";
+import { snapshotJsonData } from "../reference-json-input.js";
+import { makeFunction, ontology } from "../../../../examples/harborlight-reasoning/fixtures.mjs";
 import {
   parseOntologyPackManifest,
   validateOntologyPackManifest,
@@ -99,6 +102,58 @@ function compile(manifest: unknown) {
 }
 
 describe("source-mapping compiler integrity", () => {
+  it("compiles a graph against the same resolution as a multi-field deployment", () => {
+    const manifest = baseManifest();
+    const fields = manifest.sourceMappings[0].fieldMappings;
+    fields.push({ ...fields[0], targetProperty: "display_name", sourcePath: "$.display_name" });
+    const input = {
+      ...ontology,
+      manifests: [...ontology.manifests, manifest],
+      roots: [...ontology.roots, { ontologyId: manifest.ontologyId, version: manifest.ontologyVersion }],
+    };
+    const deployed = compileOntologyPackSet(input);
+    expect(deployed.status).toBe("valid");
+    const definition = makeFunction(deployed.resolutionHash);
+    const compiled = compileGraphFunction({ ontology: input, definition });
+    expect(compiled.ontologyResolutionHash).toBe(deployed.resolutionHash);
+    expect(compileGraphFunction({ ontology: structuredClone(input), definition }).functionHash)
+      .toBe(compiled.functionHash);
+    fields.push(structuredClone(fields[0]));
+    expect(() => compileGraphFunction({ ontology: input, definition }))
+      .toThrow(expect.objectContaining({ code: "invalid_ontology" }));
+  });
+
+  it("compares own JSON keys independent of prototype and key order", () => {
+    const manifest = baseManifest();
+    const fields = manifest.sourceMappings[0].fieldMappings;
+    fields[0].valueMap = JSON.parse('{"valueOf":"a","toString":"b","__proto__":"c"}');
+    const other = { ...fields[0], valueMap: JSON.parse('{"__proto__":"c","toString":"b","valueOf":"d"}') };
+    fields.push(other);
+    expect(validateOntologyPackManifest(manifest).valid).toBe(true);
+    const snapshot = snapshotJsonData(manifest);
+    expect(snapshot.valid).toBe(true);
+    expect(validateOntologyPackManifest(snapshot.value).valid).toBe(true);
+    other.valueMap.valueOf = "a";
+    const duplicate = snapshotJsonData(other);
+    expect(duplicate.valid).toBe(true);
+    fields[1] = duplicate.value as typeof other;
+    expect(validateOntologyPackManifest(manifest).errors).toContainEqual(
+      expect.objectContaining({ keyword: "uniqueItems", path: "/sourceMappings/0/fieldMappings" })
+    );
+  });
+
+  it("retains ordered lists and rejects duplicate strings in unique lists", () => {
+    const manifest = baseManifest();
+    const fields = manifest.sourceMappings[0].fieldMappings;
+    fields[0].normalizations = ["trim", "uppercase"];
+    fields.push({ ...fields[0], normalizations: ["uppercase", "trim"] });
+    expect(validateOntologyPackManifest(snapshotJsonData(manifest).value).valid).toBe(true);
+    fields[0].normalizations = ["trim", "trim"];
+    expect(validateOntologyPackManifest(manifest).errors).toContainEqual(
+      expect.objectContaining({ keyword: "uniqueItems", path: "/sourceMappings/0/fieldMappings/0/normalizations" })
+    );
+  });
+
   it("accepts a replayable structured mapping whose object and properties resolve", () => {
     const result = compile(baseManifest());
 

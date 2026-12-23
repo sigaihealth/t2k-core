@@ -23,7 +23,7 @@ dispatch outcomes.
 
 The subpath was introduced in Core 0.5.0 and extended with entity distinctness
 in Core 0.6.0 and opt-in exact evidence claim sets in Core 0.7.0. Install it with
-`npm install @t2kai/core@0.8.0`; it was not present in 0.4.4. Its experimental
+`npm install @t2kai/core@0.8.1`; it was not present in 0.4.4. Its experimental
 status and capability limits remain explicit within the stable package. Review the
 [upgrade notes](releases/0.8.0.md) before migrating existing receipts.
 

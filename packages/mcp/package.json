@@ -55,7 +55,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "@t2kai/core": "0.8.0",
+    "@t2kai/core": "0.8.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
