@@ -291,6 +291,7 @@ export async function buildDemoModel() {
 
   const compilation = compileOntologyPackSet({
     manifests: [manifest],
+    mode: "deployment",
     roots: [
       {
         ontologyId: manifest.ontologyId,
@@ -305,9 +306,11 @@ export async function buildDemoModel() {
   }
 
   const mapped = sourceRecords.map((sourceRecord) => {
-    const mapping = manifest.sourceMappings.find(
-      (candidate) => candidate.id === sourceRecord.mappingId
-    );
+    const mapping = compilation.definitions.find(
+      (candidate) => candidate.definitionKind === "source_mapping" &&
+        candidate.ontologyId === manifest.ontologyId &&
+        candidate.localId === sourceRecord.mappingId
+    )?.body;
     if (!mapping) {
       throw new Error(`No source mapping found for ${sourceRecord.mappingId}`);
     }

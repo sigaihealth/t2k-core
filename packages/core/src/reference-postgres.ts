@@ -339,7 +339,8 @@ export interface ReferencePolicyEvaluationRecord {
   baselinePolicyVersionId: string;
   holdoutEpisodeIds: string[];
   lifecycleStatus: "passed" | "failed" | "needs_review";
-  metrics: ReferenceReplayResult;
+  /** Earlier evaluations predate the replay evidence binding. */
+  metrics: ReferenceReplayResult & { evidenceHash?: string };
   evidenceRefs: string[];
   evaluatedByActorId: string;
   notes: string;
@@ -644,7 +645,16 @@ function requireDifferentActor(
   }
 }
 
-function requireProbability(value: number | undefined) {
+function requiresProbability(mode: DecisionLearningMode) {
+  return mode === "contextual_bandit" || mode === "sequential_rl";
+}
+
+function requireProbability(value: number | undefined, mode: DecisionLearningMode) {
+  if (requiresProbability(mode) && value == null) {
+    throw new ReferenceLifecycleValidationError(
+      `A logged behavior probability is required for ${mode}.`
+    );
+  }
   const probability = value ?? 1;
   if (!Number.isFinite(probability) || probability <= 0 || probability > 1) {
     throw new ReferenceLifecycleValidationError(
@@ -665,17 +675,11 @@ function requireTimestamp(value: string, label: string) {
   return new Date(parsed).toISOString();
 }
 
-function requireUniqueIds(values: string[], label: string) {
+function requireEpisodeIds(values: string[], label: string) {
   if (!Array.isArray(values) || values.length === 0) {
     throw new ReferenceLifecycleValidationError(`${label} requires at least one id.`);
   }
-  const normalized = values.map((value, index) =>
-    requireText(value, `${label}[${index}]`)
-  );
-  if (new Set(normalized).size !== normalized.length) {
-    throw new ReferenceLifecycleValidationError(`${label} must not contain duplicates.`);
-  }
-  return normalized;
+  return normalizeOptionalUniqueUuids(values, label);
 }
 
 function normalizeOptionalUniqueIds(
@@ -737,6 +741,178 @@ function observationSetHash(observationIds: readonly string[]) {
   return semanticHash({
     bindingVersion: "t2k.reward-observation-set.v1",
     observationIds: [...observationIds].sort(compareCanonicalStrings),
+  });
+}
+
+interface ReplayContract {
+  policy_id: string;
+  learning_mode: DecisionLearningMode;
+  reward_spec: RewardDimensionSpec[];
+}
+
+interface CandidateReplayContract extends ReplayContract {
+  id: string;
+  source_policy_version_id: string;
+  proposed_specification: JsonObject;
+  proposed_reward_spec: RewardDimensionSpec[];
+  training_episode_ids: string[];
+  baseline_specification: JsonObject;
+}
+
+interface RewardObservationBinding {
+  id: string;
+  measure_ref: string;
+  observation_window: string;
+  unit: string | null;
+}
+
+// Use stable ordering and UTC instants for reproducible bindings. Snapshot
+// aggregates do not need the observations' raw values.
+function observationBindingsSql(includeValues: boolean) {
+  const values = includeValues
+    ? ", observed_value, baseline_value, extract(epoch FROM observed_at) AS observed_at"
+    : "";
+  return `(
+  SELECT COALESCE(jsonb_agg(obs ORDER BY obs.id), '[]'::jsonb)
+  FROM (
+    SELECT id, measure_ref, observation_window, unit${values}
+    FROM t2k_reference.episode_observations
+    WHERE decision_episode_id = episodes.id
+  ) AS obs
+)`;
+}
+
+function compatibleObservationSet(
+  rewardSpec: RewardDimensionSpec[],
+  observations: RewardObservationBinding[],
+  assessment: { reward_spec_hash: string; observation_set_hash: string | null }
+) {
+  return (
+    assessment.reward_spec_hash === semanticHash(rewardSpec) &&
+    assessment.observation_set_hash === observationSetHash(observations.map(({ id }) => id)) &&
+    compatibleObservationUnits(rewardSpec, observations)
+  );
+}
+
+function compatibleObservationUnits(
+  rewardSpec: RewardDimensionSpec[],
+  observations: RewardObservationBinding[]
+) {
+  return observations.every((observation) => {
+    const dimension = rewardSpec.find(
+      (item) => item.measureRef === observation.measure_ref &&
+        item.observationWindow === observation.observation_window
+    );
+    return dimension && (dimension.unit?.trim() ?? null) === observation.unit;
+  });
+}
+
+// Closed episodes are immutable through this API. Use the latest assessment,
+// never an older compatible assessment hidden behind a newer incompatible one.
+interface ReplayEvidence {
+  id: string;
+  policy_version_id: string;
+  state_snapshot: JsonObject;
+  learning_mode: DecisionLearningMode;
+  logged_action: string;
+  behavior_probability: number;
+  assessment_id: string;
+  evaluation_reward: number;
+  lifecycle_status: "complete" | "guardrail_violation";
+  reward_spec_hash: string;
+  observation_set_hash: string;
+  observations: RewardObservationBinding[];
+}
+
+async function replayEvidence(
+  client: PoolClient,
+  source: ReplayContract,
+  episodeIds: string[],
+  cohort: "training" | "holdout",
+  operation?: string
+) {
+  const result = await client.query<ReplayEvidence>(
+    `SELECT episodes.id, episodes.policy_version_id, episodes.state_snapshot,
+            episodes.learning_mode, authorizations.selected_action AS logged_action,
+            recommendations.behavior_probability,
+            assessments.id AS assessment_id, assessments.evaluation_reward,
+            assessments.lifecycle_status, assessments.reward_spec_hash,
+            assessments.observation_set_hash,
+            ${observationBindingsSql(true)} AS observations
+     FROM t2k_reference.decision_episodes AS episodes
+     INNER JOIN t2k_reference.reasoning_policy_versions AS versions
+       ON versions.id = episodes.policy_version_id
+     INNER JOIN t2k_reference.authorized_decisions AS authorizations
+       ON authorizations.id = episodes.authorized_decision_id
+     INNER JOIN t2k_reference.recommendations AS recommendations
+       ON recommendations.id = authorizations.recommendation_id
+     INNER JOIN LATERAL (
+       SELECT id, evaluation_reward, lifecycle_status, observation_set_hash,
+              reward_spec_hash
+       FROM t2k_reference.reward_assessments
+       WHERE decision_episode_id = episodes.id
+       ORDER BY assessed_at DESC, id DESC
+       LIMIT 1
+     ) AS assessments ON TRUE
+     WHERE episodes.id = ANY($1::uuid[])
+       AND versions.policy_id = $2
+       AND versions.learning_mode = $3 AND episodes.learning_mode = $3
+       AND episodes.learning_contract->>'mode' = $3
+       AND versions.reward_spec = $4::jsonb
+       AND episodes.learning_contract->'rewardSpec' = $4::jsonb
+       AND episodes.lifecycle_status = 'closed'
+       AND assessments.lifecycle_status IN ('complete', 'guardrail_violation')
+       AND assessments.evaluation_reward IS NOT NULL
+       AND assessments.observation_set_hash IS NOT NULL
+       AND (NOT $5::boolean OR recommendations.behavior_probability <> 1
+            OR recommendations.reasoning_trace->>'loggedProbabilityFor' = recommendations.id::text)`,
+    [
+      episodeIds,
+      source.policy_id,
+      source.learning_mode,
+      json(source.reward_spec),
+      requiresProbability(source.learning_mode),
+    ]
+  );
+  if (
+    !episodeIds.length || result.rows.length !== episodeIds.length ||
+    result.rows.some((row) =>
+      !compatibleObservationSet(source.reward_spec, row.observations, row)
+    )
+  ) {
+    if (operation) {
+      throw new ReferenceLifecycleConflictError(
+        `${operation} requires every training and holdout episode's latest reward assessment to bind its observation set and match the source reward contract, learning mode and logged probability requirements.`
+      );
+    }
+    throw new ReferenceLifecycleValidationError(
+      `Every ${cohort} episode must be closed, rewarded, and belong to the source policy family with matching reward contract, units, learning mode and logged probability evidence.`
+    );
+  }
+  const byId = new Map(result.rows.map((row) => [row.id, row]));
+  return episodeIds.map((id) => byId.get(id)!);
+}
+
+function replayBinding(
+  candidate: CandidateReplayContract,
+  training: ReplayEvidence[],
+  holdout: ReplayEvidence[],
+  metrics: ReferenceReplayResult
+) {
+  if (semanticHash(candidate.proposed_reward_spec) !== semanticHash(candidate.reward_spec)) {
+    throw new ReferenceLifecycleValidationError(
+      "Reference replay cannot promote a changed rewardSpec from historical rewards."
+    );
+  }
+  return semanticHash({
+    bindingVersion: "t2k.replay-evidence.v1",
+    candidateId: candidate.id,
+    sourcePolicyVersionId: candidate.source_policy_version_id,
+    candidateSpecification: candidate.proposed_specification,
+    baselineSpecification: candidate.baseline_specification,
+    training,
+    holdout,
+    metrics,
   });
 }
 
@@ -1225,41 +1401,118 @@ export class PostgresReferenceLifecycle {
   private async requireBoundCandidateEvidence(
     client: PoolClient,
     candidateId: string,
-    operation: string
+    operation: string,
+    promotedVersionId?: string
   ) {
-    const result = await client.query<{
-      evidence_count: number;
-      bound_count: number;
+    const candidate = await one<CandidateReplayContract & { matches_version: boolean }>(
+      client,
+      `SELECT candidates.*, versions.learning_mode, versions.reward_spec,
+              versions.specification AS baseline_specification,
+              ($2::uuid IS NULL OR EXISTS (
+                SELECT 1
+                FROM t2k_reference.reasoning_policy_versions AS promoted
+                WHERE promoted.id = $2
+                  AND promoted.policy_id = candidates.policy_id
+                  AND promoted.parent_version_id = versions.id
+                  AND promoted.learning_mode = versions.learning_mode
+                  AND promoted.reward_spec = candidates.proposed_reward_spec
+                  AND promoted.specification = candidates.proposed_specification
+              )) AS matches_version
+       FROM t2k_reference.learning_candidates AS candidates
+       INNER JOIN t2k_reference.reasoning_policy_versions AS versions
+         ON versions.id = candidates.source_policy_version_id
+        AND versions.policy_id = candidates.policy_id
+       WHERE candidates.id = $1`,
+      [candidateId, promotedVersionId ?? null],
+      "Learning candidate not found."
+    );
+    if (!candidate.matches_version) {
+      throw new ReferenceLifecycleConflictError(
+        `${operation} requires the evaluated policy version, learning mode and reward contract.`
+      );
+    }
+    const evaluations = await client.query<{
+      id: string;
+      baseline_policy_version_id: string;
+      holdout_episode_ids: string[];
+      lifecycle_status: string;
+      evaluated_by_actor_id: string;
+      metrics: ReferencePolicyEvaluationRecord["metrics"];
     }>(
-      `WITH evidence_episode_ids AS (
-         SELECT UNNEST(training_episode_ids) AS episode_id
-         FROM t2k_reference.learning_candidates
-         WHERE id = $1
-         UNION
-         SELECT UNNEST(evaluations.holdout_episode_ids) AS episode_id
-         FROM t2k_reference.policy_evaluations AS evaluations
-         WHERE evaluations.learning_candidate_id = $1
-       ), latest_assessments AS (
-         SELECT evidence.episode_id, assessments.observation_set_hash
-         FROM evidence_episode_ids AS evidence
-         LEFT JOIN LATERAL (
-           SELECT observation_set_hash
-           FROM t2k_reference.reward_assessments
-           WHERE decision_episode_id = evidence.episode_id
-           ORDER BY assessed_at DESC, id DESC
-           LIMIT 1
-         ) AS assessments ON TRUE
-       )
-       SELECT COUNT(*)::integer AS evidence_count,
-              COUNT(observation_set_hash)::integer AS bound_count
-       FROM latest_assessments`,
+      `SELECT id, baseline_policy_version_id, holdout_episode_ids, lifecycle_status,
+              evaluated_by_actor_id, metrics
+       FROM t2k_reference.policy_evaluations
+       WHERE learning_candidate_id = $1 ORDER BY created_at, id`,
       [candidateId]
     );
-    const evidenceCount = result.rows[0]?.evidence_count ?? 0;
-    const boundCount = result.rows[0]?.bound_count ?? 0;
-    if (evidenceCount === 0 || evidenceCount !== boundCount) {
+    if (evaluations.rows.some((row) => row.lifecycle_status === "failed")) {
       throw new ReferenceLifecycleConflictError(
-        `${operation} requires every training and holdout episode's latest reward assessment to bind its observation set.`
+        "Promotion is blocked while any evaluation has failed."
+      );
+    }
+    // Legacy evaluations remain visible. A proposed candidate needs a new
+    // bound pass before it can advance. Historical failures still block it.
+    const bound = evaluations.rows.filter((row) =>
+      Object.hasOwn(row.metrics, "evidenceHash")
+    );
+    if (!bound.some((row) => row.lifecycle_status === "passed")) {
+      throw new ReferenceLifecycleConflictError(
+        "Promotion requires at least one computed passing evaluation with bound replay evidence."
+      );
+    }
+    const training = await replayEvidence(
+      client, candidate, candidate.training_episode_ids, "training", operation
+    );
+    const allHoldouts = await replayEvidence(
+      client,
+      candidate,
+      [...new Set(bound.flatMap((row) => row.holdout_episode_ids))],
+      "holdout",
+      operation
+    );
+    const byId = new Map(allHoldouts.map((row) => [row.id, row]));
+    for (const evaluation of bound) {
+      const holdout = evaluation.holdout_episode_ids.map((id) => byId.get(id)!);
+      const { evidenceHash, ...metrics } = evaluation.metrics;
+      if (
+        evaluation.baseline_policy_version_id !== candidate.source_policy_version_id ||
+        evaluation.lifecycle_status !== metrics.status ||
+        evidenceHash !== replayBinding(candidate, training, holdout, metrics)
+      ) {
+        throw new ReferenceLifecycleConflictError(
+          `${operation} requires the same replay evidence that was evaluated.`
+        );
+      }
+    }
+    return evaluations.rows;
+  }
+
+  private async requireReactivationEvidence(
+    client: PoolClient,
+    versionId: string,
+    operation: string
+  ) {
+    const promotion = await client.query<{
+      lifecycle_status: string;
+      learning_candidate_id: string;
+    }>(
+      `SELECT lifecycle_status, learning_candidate_id
+       FROM t2k_reference.policy_promotions
+       WHERE promoted_policy_version_id = $1
+       LIMIT 1`,
+      [versionId]
+    );
+    if (promotion.rows[0]?.lifecycle_status === "accepted") {
+      throw new ReferenceLifecycleConflictError(
+        "A staged candidate version must be deployed through deployPromotion()."
+      );
+    }
+    if (promotion.rows[0]) {
+      await this.requireBoundCandidateEvidence(
+        client,
+        promotion.rows[0].learning_candidate_id,
+        operation,
+        versionId
       );
     }
   }
@@ -1561,17 +1814,7 @@ export class PostgresReferenceLifecycle {
           "Only an accepted policy version can be deployed."
         );
       }
-      const stagedPromotion = await client.query<{ id: string }>(
-        `SELECT id FROM t2k_reference.policy_promotions
-         WHERE promoted_policy_version_id = $1 AND lifecycle_status = 'accepted'
-         LIMIT 1`,
-        [version.id]
-      );
-      if (stagedPromotion.rows[0]) {
-        throw new ReferenceLifecycleConflictError(
-          "A staged candidate version must be deployed through deployPromotion()."
-        );
-      }
+      await this.requireReactivationEvidence(client, version.id, "Candidate redeployment");
       if (policy.active_version_id) {
         await client.query(
           `UPDATE t2k_reference.reasoning_policy_versions
@@ -1800,7 +2043,11 @@ export class PostgresReferenceLifecycle {
         );
       }
       const id = randomUUID();
-      const behaviorProbability = requireProbability(input.behaviorProbability);
+      const mode = context.learning_contract.mode;
+      const behaviorProbability = requireProbability(
+        Object.hasOwn(input, "behaviorProbability") ? input.behaviorProbability : undefined,
+        mode
+      );
       try {
         const result = await client.query(
           `INSERT INTO t2k_reference.recommendations (
@@ -1820,6 +2067,8 @@ export class PostgresReferenceLifecycle {
             json({
               ...(input.reasoningTrace ?? {}),
               policyContentHash: context.policy_content_hash,
+              // An old default of 1 is otherwise indistinguishable from an explicit 1.
+              ...(requiresProbability(mode) ? { loggedProbabilityFor: id } : {}),
             }),
             actor.actorType,
             actor.actorId,
@@ -2274,10 +2523,12 @@ export class PostgresReferenceLifecycle {
           "Observation requires sourceRefs or structured provenance."
         );
       }
-      const unit =
-        input.unit === undefined || input.unit === null
-          ? dimension.unit || null
-          : requireText(input.unit, "unit");
+      const unit = dimension.unit?.trim() ?? null;
+      if (input.unit != null && requireText(input.unit, "unit") !== unit) {
+        throw new ReferenceLifecycleValidationError(
+          "Observation unit must match the frozen reward contract."
+        );
+      }
       const existingResult = await client.query<{
         id: string;
         decision_episode_id: string;
@@ -2481,9 +2732,10 @@ export class PostgresReferenceLifecycle {
         id: string;
         lifecycle_status: string;
         external_effect: boolean;
+        learning_contract: DecisionLearningContract;
       }>(
         client,
-        `SELECT id, lifecycle_status, external_effect
+        `SELECT id, lifecycle_status, external_effect, learning_contract
          FROM t2k_reference.decision_episodes
          WHERE id = $1
          FOR UPDATE`,
@@ -2533,12 +2785,13 @@ export class PostgresReferenceLifecycle {
         lifecycle_status: string;
         scalar_reward: number | null;
         evaluation_reward: number | null;
+        reward_spec_hash: string;
         observation_set_hash: string | null;
         assessed_by_actor_id: string;
       }>(
         client,
         `SELECT lifecycle_status, scalar_reward, evaluation_reward,
-                observation_set_hash, assessed_by_actor_id
+                reward_spec_hash, observation_set_hash, assessed_by_actor_id
          FROM t2k_reference.reward_assessments
          WHERE decision_episode_id = $1
          ORDER BY assessed_at DESC, id DESC
@@ -2546,19 +2799,20 @@ export class PostgresReferenceLifecycle {
         [episode.id],
         "Episode closure requires a reward assessment."
       );
-      const currentObservations = await client.query<{ id: string }>(
-        `SELECT id
+      const currentObservations = await client.query<RewardObservationBinding>(
+        `SELECT id, measure_ref, observation_window, unit
          FROM t2k_reference.episode_observations
          WHERE decision_episode_id = $1
          ORDER BY id`,
         [episode.id]
       );
-      const currentObservationSetHash = observationSetHash(
-        currentObservations.rows.map((observation) => observation.id)
-      );
-      if (assessment.observation_set_hash !== currentObservationSetHash) {
+      if (!compatibleObservationSet(
+        episode.learning_contract.rewardSpec,
+        currentObservations.rows,
+        assessment
+      )) {
         throw new ReferenceLifecycleConflictError(
-          "Episode closure requires a reward assessment of the current observation set."
+          "Episode closure requires a reward assessment of the current observation set matching the frozen reward contract and units."
         );
       }
       if (
@@ -2615,7 +2869,7 @@ export class PostgresReferenceLifecycle {
     actorInput: ReferenceLifecycleActor
   ) {
     const actor = requireActor(actorInput);
-    const trainingEpisodeIds = requireUniqueIds(
+    const trainingEpisodeIds = requireEpisodeIds(
       input.trainingEpisodeIds,
       "trainingEpisodeIds"
     );
@@ -2634,17 +2888,15 @@ export class PostgresReferenceLifecycle {
     );
     parseReferencePolicySpecification(proposedSpecification);
     return this.transaction(async (client) => {
-      const source = await one<{
-        policy_id: string;
+      const source = await one<ReplayContract & {
         source_id: string;
         source_policy_version: string;
         specification: JsonObject;
-        reward_spec: RewardDimensionSpec[];
       }>(
         client,
         `SELECT policies.id AS policy_id, versions.id AS source_id,
                 versions.policy_version AS source_policy_version,
-                versions.specification, versions.reward_spec
+                versions.specification, versions.reward_spec, versions.learning_mode
          FROM t2k_reference.reasoning_policies AS policies
          INNER JOIN t2k_reference.reasoning_policy_versions AS versions
            ON versions.policy_id = policies.id
@@ -2666,31 +2918,7 @@ export class PostgresReferenceLifecycle {
           "A candidate policy version must be greater than its source version."
         );
       }
-      const training = await client.query<{ id: string }>(
-        `SELECT episodes.id
-         FROM t2k_reference.decision_episodes AS episodes
-         INNER JOIN t2k_reference.reasoning_policy_versions AS versions
-           ON versions.id = episodes.policy_version_id
-         INNER JOIN LATERAL (
-           SELECT evaluation_reward, lifecycle_status, observation_set_hash
-           FROM t2k_reference.reward_assessments
-           WHERE decision_episode_id = episodes.id
-           ORDER BY assessed_at DESC, id DESC
-           LIMIT 1
-         ) AS assessments ON TRUE
-         WHERE episodes.id = ANY($1::uuid[])
-           AND versions.policy_id = $2
-           AND episodes.lifecycle_status = 'closed'
-           AND assessments.lifecycle_status IN ('complete', 'guardrail_violation')
-           AND assessments.evaluation_reward IS NOT NULL
-           AND assessments.observation_set_hash IS NOT NULL`,
-        [trainingEpisodeIds, source.policy_id]
-      );
-      if (training.rows.length !== trainingEpisodeIds.length) {
-        throw new ReferenceLifecycleValidationError(
-          "Every training episode must be closed, rewarded, and belong to the source policy family."
-        );
-      }
+      await replayEvidence(client, source, trainingEpisodeIds, "training");
       const proposedRewardSpec = input.proposedRewardSpec ?? source.reward_spec;
       evaluateReferenceReward({ rewardSpec: proposedRewardSpec, observations: [] });
       if (semanticHash(proposedRewardSpec) !== semanticHash(source.reward_spec)) {
@@ -2751,25 +2979,16 @@ export class PostgresReferenceLifecycle {
     actorInput: ReferenceLifecycleActor
   ) {
     const actor = requireHuman(actorInput, "Policy evaluation");
-    const holdoutEpisodeIds = requireUniqueIds(
+    const holdoutEpisodeIds = requireEpisodeIds(
       input.holdoutEpisodeIds,
       "holdoutEpisodeIds"
     );
     return this.transaction(async (client) => {
-      const candidate = await one<{
-        id: string;
-        policy_id: string;
-        source_policy_version_id: string;
-        proposed_specification: JsonObject;
-        training_episode_ids: string[];
+      const candidate = await one<CandidateReplayContract & {
         proposed_by_actor_id: string;
-        baseline_specification: JsonObject;
       }>(
         client,
-        `SELECT candidates.id, candidates.policy_id,
-                candidates.source_policy_version_id,
-                candidates.proposed_specification, candidates.training_episode_ids,
-                candidates.proposed_by_actor_id,
+        `SELECT candidates.*, versions.learning_mode, versions.reward_spec,
                 versions.specification AS baseline_specification
          FROM t2k_reference.learning_candidates AS candidates
          INNER JOIN t2k_reference.reasoning_policy_versions AS versions
@@ -2790,55 +3009,11 @@ export class PostgresReferenceLifecycle {
           "Training and holdout episodes must be disjoint."
         );
       }
-      const evidence = await client.query<{
-        id: string;
-        state_snapshot: JsonObject;
-        learning_mode: DecisionLearningMode;
-        logged_action: string;
-        behavior_probability: number;
-        evaluation_reward: number | null;
-        lifecycle_status: string;
-      }>(
-        `SELECT episodes.id, episodes.state_snapshot, episodes.learning_mode,
-                authorizations.selected_action AS logged_action,
-                recommendations.behavior_probability,
-                assessments.evaluation_reward, assessments.lifecycle_status
-         FROM t2k_reference.decision_episodes AS episodes
-         INNER JOIN t2k_reference.reasoning_policy_versions AS versions
-           ON versions.id = episodes.policy_version_id
-         INNER JOIN t2k_reference.authorized_decisions AS authorizations
-           ON authorizations.id = episodes.authorized_decision_id
-         INNER JOIN t2k_reference.recommendations AS recommendations
-           ON recommendations.id = authorizations.recommendation_id
-         INNER JOIN LATERAL (
-           SELECT evaluation_reward, lifecycle_status, observation_set_hash
-           FROM t2k_reference.reward_assessments
-           WHERE decision_episode_id = episodes.id
-           ORDER BY assessed_at DESC, id DESC
-           LIMIT 1
-         ) AS assessments ON TRUE
-         WHERE episodes.id = ANY($1::uuid[])
-           AND versions.policy_id = $2
-           AND episodes.lifecycle_status = 'closed'
-           AND assessments.observation_set_hash IS NOT NULL`,
-        [holdoutEpisodeIds, candidate.policy_id]
+      const training = await replayEvidence(
+        client, candidate, candidate.training_episode_ids, "training"
       );
-      if (
-        evidence.rows.length !== holdoutEpisodeIds.length ||
-        evidence.rows.some(
-          (row) =>
-            !["complete", "guardrail_violation"].includes(
-              row.lifecycle_status
-            ) || row.evaluation_reward === null
-        )
-      ) {
-        throw new ReferenceLifecycleValidationError(
-          "Every holdout episode must be closed, rewarded, and belong to the source policy family."
-        );
-      }
-      const evidenceById = new Map(evidence.rows.map((row) => [row.id, row]));
-      const orderedEvidence = holdoutEpisodeIds.map(
-        (episodeId) => evidenceById.get(episodeId)!
+      const orderedEvidence = await replayEvidence(
+        client, candidate, holdoutEpisodeIds, "holdout"
       );
       const replay = evaluateReferenceReplay({
         candidateSpecification: candidate.proposed_specification,
@@ -2847,12 +3022,13 @@ export class PostgresReferenceLifecycle {
           episodeId: row.id,
           state: row.state_snapshot,
           loggedAction: row.logged_action,
-          scalarReward: row.evaluation_reward!,
+          scalarReward: row.evaluation_reward,
           learningMode: row.learning_mode,
           behaviorProbability: row.behavior_probability,
           guardrailViolation: row.lifecycle_status === "guardrail_violation",
         })),
       });
+      const evidenceHash = replayBinding(candidate, training, orderedEvidence, replay);
       const id = randomUUID();
       try {
         const result = await client.query(
@@ -2869,7 +3045,7 @@ export class PostgresReferenceLifecycle {
             candidate.source_policy_version_id,
             holdoutEpisodeIds,
             replay.status,
-            json(replay),
+            json({ ...replay, evidenceHash }),
             json(input.evidenceRefs ?? []),
             actor.actorId,
             input.notes?.trim() ?? "",
@@ -2883,6 +3059,7 @@ export class PostgresReferenceLifecycle {
           payload: {
             candidateId: candidate.id,
             status: replay.status,
+            evidenceHash,
             sampleSize: replay.sampleSize,
             estimatedImprovement: replay.estimatedImprovement,
             improvementConfidenceLower: replay.improvementConfidenceLower,
@@ -2940,40 +3117,18 @@ export class PostgresReferenceLifecycle {
         candidate.proposed_by_actor_id,
         "The candidate proposer cannot promote the same candidate."
       );
-      const evaluations = await client.query<{
-        id: string;
-        lifecycle_status: string;
-        evaluated_by_actor_id: string;
-        metrics: JsonObject;
-      }>(
-        `SELECT id, lifecycle_status, evaluated_by_actor_id, metrics
-         FROM t2k_reference.policy_evaluations
-         WHERE learning_candidate_id = $1
-         ORDER BY created_at ASC`,
-        [candidate.id]
+      const evaluations = await this.requireBoundCandidateEvidence(
+        client,
+        candidate.id,
+        "Candidate promotion"
       );
-      if (!evaluations.rows.some((row) => row.lifecycle_status === "passed")) {
-        throw new ReferenceLifecycleConflictError(
-          "Promotion requires at least one computed passing evaluation."
-        );
-      }
-      if (evaluations.rows.some((row) => row.lifecycle_status === "failed")) {
-        throw new ReferenceLifecycleConflictError(
-          "Promotion is blocked while any evaluation has failed."
-        );
-      }
-      for (const evaluation of evaluations.rows) {
+      for (const evaluation of evaluations) {
         requireDifferentActor(
           actor.actorId,
           evaluation.evaluated_by_actor_id,
           "The policy evaluator cannot promote the same candidate."
         );
       }
-      await this.requireBoundCandidateEvidence(
-        client,
-        candidate.id,
-        "Candidate promotion"
-      );
       const policy = await one<{ active_version_id: string | null }>(
         client,
         `SELECT active_version_id
@@ -3000,7 +3155,7 @@ export class PostgresReferenceLifecycle {
       });
       const evaluationSummary = {
         candidateId: candidate.id,
-        evaluationIds: evaluations.rows.map((row) => row.id),
+        evaluationIds: evaluations.map((row) => row.id),
         reviewRationale: input.reviewRationale,
       };
       let versionResult;
@@ -3146,7 +3301,8 @@ export class PostgresReferenceLifecycle {
       await this.requireBoundCandidateEvidence(
         client,
         promotion.learning_candidate_id,
-        "Staged promotion deployment"
+        "Staged promotion deployment",
+        promotion.promoted_policy_version_id
       );
       await client.query(
         `UPDATE t2k_reference.reasoning_policy_versions
@@ -3214,8 +3370,11 @@ export class PostgresReferenceLifecycle {
            ON versions.id = promotions.promoted_policy_version_id
          INNER JOIN t2k_reference.reasoning_policies AS policies
            ON policies.id = versions.policy_id
+         INNER JOIN t2k_reference.reasoning_policy_versions AS previous
+           ON previous.id = promotions.previous_active_version_id
+          AND previous.policy_id = policies.id
          WHERE promotions.id = $1
-         FOR UPDATE OF promotions, policies`,
+         FOR UPDATE OF promotions, policies, previous`,
         [requireText(promotionId, "promotionId")],
         "Policy promotion not found."
       );
@@ -3233,6 +3392,11 @@ export class PostgresReferenceLifecycle {
         actor.actorId,
         promotion.promoted_by_actor_id,
         "The promotion reviewer cannot roll back their own promotion."
+      );
+      await this.requireReactivationEvidence(
+        client,
+        promotion.previous_active_version_id,
+        "Rollback to a promoted candidate"
       );
       await client.query(
         `UPDATE t2k_reference.reasoning_policy_versions
@@ -4627,18 +4791,30 @@ export class PostgresReferenceLifecycle {
         policy_version_id: string;
         evaluation_reward: number;
         lifecycle_status: string;
+        reward_spec: RewardDimensionSpec[];
+        reward_spec_hash: string;
+        observation_set_hash: string;
+        observations: RewardObservationBinding[];
       }>(
         `SELECT episodes.policy_version_id, assessments.evaluation_reward,
-                assessments.lifecycle_status
+                assessments.lifecycle_status, versions.reward_spec,
+                assessments.reward_spec_hash, assessments.observation_set_hash,
+                ${observationBindingsSql(false)} AS observations
          FROM t2k_reference.decision_episodes AS episodes
+         INNER JOIN t2k_reference.reasoning_policy_versions AS versions
+           ON versions.id = episodes.policy_version_id
          INNER JOIN LATERAL (
-           SELECT evaluation_reward, lifecycle_status, observation_set_hash
+           SELECT evaluation_reward, lifecycle_status, observation_set_hash,
+                  reward_spec_hash
            FROM t2k_reference.reward_assessments
            WHERE decision_episode_id = episodes.id
            ORDER BY assessed_at DESC, id DESC
            LIMIT 1
          ) AS assessments ON TRUE
          WHERE episodes.lifecycle_status = 'closed'
+           AND versions.learning_mode = episodes.learning_mode
+           AND episodes.learning_contract->>'mode' = versions.learning_mode
+           AND episodes.learning_contract->'rewardSpec' = versions.reward_spec
            AND assessments.lifecycle_status IN ('complete', 'guardrail_violation')
            AND assessments.evaluation_reward IS NOT NULL
            AND assessments.observation_set_hash IS NOT NULL`
@@ -4670,11 +4846,13 @@ export class PostgresReferenceLifecycle {
           camelizeRow<ReferencePolicyPromotionRecord>(row)
         ),
         rewardAggregates: aggregatePolicyRewards(
-          rewardRows.rows.map((row) => ({
-            policyVersionId: row.policy_version_id,
-            scalarReward: row.evaluation_reward,
-            guardrailViolation: row.lifecycle_status === "guardrail_violation",
-          }))
+          rewardRows.rows
+            .filter((row) => compatibleObservationSet(row.reward_spec, row.observations, row))
+            .map((row) => ({
+              policyVersionId: row.policy_version_id,
+              scalarReward: row.evaluation_reward,
+              guardrailViolation: row.lifecycle_status === "guardrail_violation",
+            }))
         ),
         eventChain: verifyLifecycleEventRows(eventRows.rows),
       };

@@ -11,6 +11,8 @@ export interface ReferenceRewardObservation {
   measureRef: string;
   observedValue: JsonValue;
   baselineValue: JsonValue | null;
+  /** Applies to both values. Omission inherits the unit from the dimension. */
+  unit?: string | null;
   observationWindow: string;
   observedAt: string;
   sourceRefs?: string[];
@@ -67,6 +69,12 @@ function validateRewardSpec(rewardSpec: RewardDimensionSpec[]) {
     }
     if (!dimension.observationWindow?.trim()) {
       throw new ReferenceRewardError(`${label}.observationWindow is required.`);
+    }
+    if (
+      dimension.unit !== undefined &&
+      (typeof dimension.unit !== "string" || !dimension.unit.trim())
+    ) {
+      throw new ReferenceRewardError(`${label}.unit must be nonblank text.`);
     }
     const key = `${dimension.measureRef.trim()}\u0000${dimension.observationWindow.trim()}`;
     if (keys.has(key)) {
@@ -181,6 +189,15 @@ function aggregateObservation(
     };
   }
   const latest = matches[matches.length - 1]!;
+  // Validate the whole set before selecting the latest or combining values.
+  // The reference contract has no conversion rules.
+  for (const match of matches) {
+    if (match.unit != null && match.unit.trim() !== spec.unit?.trim()) {
+      throw new ReferenceRewardError(
+        `Observation unit must match the declared unit for ${spec.measureRef}.`
+      );
+    }
+  }
   if (spec.aggregation === "latest") {
     const latestValues = new Set(
       matches
@@ -333,6 +350,14 @@ export function evaluateReferenceReward(input: {
     if (!observation.observationWindow?.trim()) {
       throw new ReferenceRewardError(
         `observations[${index}].observationWindow is required.`
+      );
+    }
+    if (
+      observation.unit != null &&
+      (typeof observation.unit !== "string" || !observation.unit.trim())
+    ) {
+      throw new ReferenceRewardError(
+        `observations[${index}].unit must be nonblank text.`
       );
     }
     const observedAt =

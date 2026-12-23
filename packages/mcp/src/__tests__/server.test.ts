@@ -532,6 +532,47 @@ describe("T2K MCP semantic mode", () => {
     }
   });
 
+  it("round-trips compiled inherited properties through mapping and reconciliation", async () => {
+    const runtime = await createT2kMcpRuntime();
+    const client = await connect(runtime);
+    try {
+      const results = [];
+      for (const [record, name] of [["one", "A"], ["two", "B"]]) {
+        const input = governedSourceInput(record, "authority:" + record, name);
+        Object.assign(input.mapping, { fields: "", sheet: "", headers: "", range: "" });
+        Object.assign(input.mapping.fieldMappings[1], {
+          conflictPolicy: "require_review",
+          ...(record === "two" ? {
+            targetProperty: "synthetic:party.display_name",
+            resolvedTargetProperty: "display_name",
+          } : {}),
+        });
+        const result = await client.callTool({
+          name: "map_governed_source_record", arguments: input,
+        });
+        expect(result.isError).not.toBe(true);
+        results.push(structuredResult(result));
+      }
+      const proposal = await client.callTool({
+        name: "propose_canonical_reconciliation",
+        arguments: {
+          results,
+          authorityPolicy: { policyId: "demo", policyVersion: "1", prioritiesByDomain: {} },
+        },
+      });
+      expect(proposal.isError).not.toBe(true);
+      expect(structuredResult(proposal)).toMatchObject({
+        status: "needs_review", humanReviewRequired: true,
+        fields: expect.arrayContaining([
+          expect.objectContaining({ propertyRef: "display_name", selectedValue: null }),
+        ]),
+      });
+    } finally {
+      await client.close();
+      await runtime.close();
+    }
+  });
+
   it("maps, reconciles, and evaluates reversible integration proposals without writes", async () => {
     const runtime = await createT2kMcpRuntime();
     const client = await connect(runtime);

@@ -342,3 +342,145 @@ describe("semantic utilities", () => {
     ).toBe(true);
   });
 });
+
+describe("governed declarations and resolution", () => {
+  const roots = [{ ontologyId: "clinic", version: "*" }];
+  const region = {
+    id: "jurisdiction", description: "Region",
+    requirement: "required", allowedValues: ["WA", "OR"], sourceRequired: true,
+  };
+  const scoped = manifest({ ontologyId: "clinic", contextDimensions: [region] });
+  const pack = manifest({ ontologyId: "clinic" });
+  const compile = (manifests: unknown[], contextValues: Record<string, unknown> = {}) =>
+    compileOntologyPackSet({ manifests, roots, mode: "deployment", contextValues });
+
+  it("uses legacy migration only when manifestType is absent", () => {
+    const { manifestType, ...legacy } = pack;
+    expect(parseOntologyPackManifest(legacy)?.dialect).toBe("transferos-legacy");
+    expect(compile([legacy]).status).toBe("valid");
+    for (const invalid of [null, 0, false, "   ", undefined, " " + manifestType]) {
+      const value = { ...pack, manifestType: invalid };
+      expect(parseOntologyPackManifest(value)).toBeNull();
+      expect(parseOntologyPackManifest(value, { allowLegacyT2kSchema: true })).toBeNull();
+      expect(compile([value]).status).toBe("invalid");
+    }
+    expect(compile([{ ...pack, manifestVersion: "2.0" }]).status).toBe("invalid");
+  });
+
+  it("rejects a required guardrail before trimming can discard it", () => {
+    const dimension = {
+      measureRef: "delay", label: "Delay", direction: "minimize",
+      weight: 1, required: true, guardrail: false, unit: "minutes",
+      observationWindow: "1d", aggregation: "latest",
+      baselineMethod: "explicit", attributionMethod: "direct",
+    };
+    const withGuardrail = (measureRef: string) => ({
+      ...pack,
+      decisionTemplates: [{
+        id: "schedule", question: "Schedule?", decisionType: "assignment",
+        requiredContext: [], requiredFacts: [], objective: "Minimize delay",
+        successMeasure: "delay", alternatives: [], criteria: [], policies: [],
+        authority: "scheduler", riskLevel: "L1", outcomeMeasures: ["delay"],
+        learningContract: {
+          mode: "supervised_feedback", stateSchema: {}, actionSchema: {},
+          observationSchedule: ["1d"], terminalConditions: [],
+          explorationPolicy: {}, safetyConstraints: [], promotionCriteria: {},
+          rewardSpec: [dimension, { ...dimension, measureRef, guardrail: true }],
+        },
+      }],
+    });
+    const valid = withGuardrail("queue");
+    expect(compile([valid]).status).toBe("valid");
+    expect(parseOntologyPackManifest(valid)?.decisionTemplates[0].learningContract.rewardSpec)
+      .toEqual([dimension, { ...dimension, measureRef: "queue", guardrail: true }]);
+    expect(compile([withGuardrail(" delay ")]).status).toBe("invalid");
+    const malformed = withGuardrail(" \t ");
+    expect(validateOntologyPackManifest(malformed).errors[0].path)
+      .toBe("/decisionTemplates/0/learningContract/rewardSpec/1/measureRef");
+    expect(parseOntologyPackManifest(malformed)).toBeNull();
+    expect(parseOntologyPackManifest(malformed, { allowLegacyT2kSchema: true })).toBeNull();
+    expect(compile([malformed])).toMatchObject({ status: "invalid", definitions: [] });
+  });
+
+  it("retains the failing declaration path for blank dependencies and constraints", () => {
+    for (const [overrides, path] of [
+      [{ extends: [{ ontologyId: "missing", required: true, version: " " }] }, "extends.0.version"],
+      [{ contextDimensions: [{ ...region, description: " " }] }, "contextDimensions.0.description"],
+      [{ contextDimensions: [{ ...region, allowedValues: [" "] }] }, "contextDimensions.0.allowedValues.0"],
+    ] as const) {
+      const result = compile([{ ...pack, ...overrides }]);
+      expect(result.status).toBe("invalid");
+      expect(result.diagnostics[0].path).toBe("manifests.0." + path);
+    }
+  });
+
+  it("requires a known, allowed value and validates every supplied reference", () => {
+    const known = { value: "WA", sourceRefs: ["record:1"] };
+    expect(compile([scoped], { jurisdiction: known }).status).toBe("valid");
+    for (const sourceRefs of [[], [null], [" "], ["record:1", null], Array(1)]) {
+      expect(compile([scoped], { jurisdiction: { ...known, sourceRefs } }).status).toBe("invalid");
+    }
+    for (const value of [undefined, null, " ", "CA", ["WA"], { id: "WA" }, 1]) {
+      expect(compile([scoped], { jurisdiction: { ...known, value, state: "known" } }).status)
+        .toBe("invalid");
+    }
+    for (const state of ["verified", "unknown", "withheld", "not_applicable", null]) {
+      expect(compile([scoped], { jurisdiction: { ...known, state } }).status).toBe("invalid");
+    }
+    expect(compile([scoped], { jurisdiction: known, "clinic:jurisdiction": null }).status)
+      .toBe("invalid");
+  });
+
+  it("retains distinct optional context states without using them to satisfy required facts", () => {
+    const optional = { ...pack, contextDimensions: [{ ...region, requirement: "optional" }] };
+    for (const state of ["unknown", "withheld", "not_applicable"]) {
+      expect(compile([optional], { jurisdiction: { state } }).status).toBe("valid");
+      expect(compile([scoped], { jurisdiction: { state } }).status).toBe("invalid");
+      expect(compile([optional], { jurisdiction: { state, value: "CA" } }).status).toBe("invalid");
+    }
+  });
+
+  it("compares constraints across packs independently of provenance and allowed value order", () => {
+    const compare = (allowedValues: string[]) => compileOntologyPackSet({
+      manifests: [scoped, manifest({
+        ontologyId: "intake", contextDimensions: [{ ...region, allowedValues }],
+      })],
+      roots: [...roots, { ontologyId: "intake", version: "*" }],
+      contextValues: { jurisdiction: { value: "WA", sourceRefs: ["doc:1"] } },
+    });
+    expect(compare(["OR", "WA"]).diagnostics).toEqual([]);
+    expect(compare(["WA"]).diagnostics.map((d) => d.code)).toContain("context_requirement_conflict");
+  });
+
+  it("rejects duplicate resolved relationships without changing an individual relation key", () => {
+    const relation = {
+      from: "business", to: "business", property: "parent", cardinality: "many_to_one",
+    };
+    const alias = {
+      ...relation, from: "clinic:business", to: "clinic:business", cardinality: "one_to_many",
+    };
+    for (const pair of [[relation, alias], [alias, relation]]) {
+      const result = compile([{ ...pack, structuralRelationships: pair }]);
+      expect(result.status).toBe("invalid");
+      expect(result.diagnostics[0].code).toBe("duplicate_definition");
+    }
+    expect(compile([{ ...pack, structuralRelationships: [relation] }]).definitions
+      .map((item) => item.definitionKey)).toContain("clinic:relation:business:parent:business");
+  });
+
+  it("rejects ambiguous version spellings and compares large numeric identifiers exactly", () => {
+    for (const ontologyVersion of ["01.0.0", "1.01.0", "1.0.01", "1.0.0-beta.01", "1.0.0-beta..2"]) {
+      const other = { ...pack, ontologyVersion };
+      expect(compile([pack, other]).status).toBe("invalid");
+      expect(compile([other, pack]).status).toBe("invalid");
+      expect(satisfiesOntologyVersionRange(ontologyVersion, "*")).toBe(false);
+    }
+    const a = { ...pack, ontologyVersion: "1.0.9007199254740992" };
+    const b = { ...pack, ontologyVersion: "1.0.9007199254740993" };
+    expect(compile([a, b]).packs[0].ontologyVersion).toBe(b.ontologyVersion);
+    expect(compile([a, b]).resolutionHash).toBe(compile([b, a]).resolutionHash);
+    expect(satisfiesOntologyVersionRange("1.0.0-beta.9007199254740993", ">1.0.0-beta.9007199254740992")).toBe(true);
+    expect(satisfiesOntologyVersionRange("0.1.3", "^0.1.0")).toBe(true);
+    expect(satisfiesOntologyVersionRange("0.0.3", "^0.0.1")).toBe(false);
+  });
+});

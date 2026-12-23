@@ -21,6 +21,37 @@ const completionRate: RewardDimensionSpec = {
 };
 
 describe("reference reward evaluation", () => {
+  it.each(["latest", "average", "sum", "maximum", "minimum"] as const)(
+    "rejects mismatched units before %s aggregation of observations and baselines",
+    (aggregation) => {
+      const first = {
+        measureRef: completionRate.measureRef,
+        observedValue: 0.8,
+        baselineValue: 0.4,
+        unit: "ratio",
+        observationWindow: "7d",
+        observedAt: "2026-07-17T00:00:00Z",
+      };
+      const evaluate = (unit: string | null, declared: string | undefined = "ratio") =>
+        evaluateReferenceReward({
+          rewardSpec: [{ ...completionRate, aggregation, unit: declared }],
+          observations: [
+            { ...first, unit },
+            { ...first, observedAt: "2026-07-18T00:00:00Z" },
+          ],
+        });
+      expect(evaluate("ratio").lifecycleStatus).toBe("complete");
+      expect(evaluate(null).lifecycleStatus).toBe("complete");
+      expect(() => evaluate("percent")).toThrow(/unit/);
+      expect(() => evaluate(" ")).toThrow(/unit/);
+      expect(() => evaluate("ratio", " ")).toThrow(/unit/);
+      expect(() => evaluateReferenceReward({
+        rewardSpec: [{ ...completionRate, unit: undefined }],
+        observations: [first],
+      })).toThrow(/unit/);
+    }
+  );
+
   it("computes directional reward from observations and a baseline", () => {
     const result = evaluateReferenceReward({
       rewardSpec: [completionRate],

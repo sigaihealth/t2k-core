@@ -53,6 +53,32 @@ const request: PurposeLimitedAccessRequest = {
 };
 
 describe("purpose-limited access", () => {
+  it.each([null, false, 0, ""])("denies when an allow coexists with %j", (invalid) => {
+    const rules = [invalid, ...policy.rules] as PurposeLimitedAccessPolicy["rules"];
+    const receipt = evaluatePurposeLimitedAccess({ ...policy, rules }, request);
+    expect(receipt).toMatchObject({
+      decision: "deny", reasonCode: "invalid_policy_rule", matchedRuleId: null,
+    });
+    expect(evaluatePurposeLimitedAccess({ ...policy, rules: rules.reverse() }, request))
+      .toEqual(receipt);
+  });
+
+  it("rejects lossy fractions before testing the effective window", () => {
+    const time = "2026-08-29T18:00:00.";
+    const evaluate = (fraction: string) => evaluatePurposeLimitedAccess(policy, {
+      ...request, requestedAt: time + fraction + "Z",
+    });
+    for (const fraction of ["1", "12", "123", "123000"]) {
+      expect(evaluate(fraction).decision).toBe("allow");
+    }
+    for (const fraction of ["0001", "123001", "1230000001"]) {
+      expect(evaluate(fraction).reasonCode).toBe("invalid_request_time");
+    }
+    const rules = [{ ...policy.rules[0], effectiveFrom: time + "000900Z" }];
+    expect(evaluatePurposeLimitedAccess({ ...policy, rules }, request).reasonCode)
+      .toBe("invalid_policy_time");
+  });
+
   it("accepts class instances whose contract is enumerable own JSON data", () => {
     class OwnDataPolicy implements PurposeLimitedAccessPolicy {
       policyId = policy.policyId;

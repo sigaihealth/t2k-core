@@ -98,7 +98,7 @@ export function validValue(value: unknown, type: GraphValueType): value is Graph
 }
 
 export function literalType(value: unknown): GraphValueType {
-  for (const type of ["string", "boolean", "number", "string_list"] as GraphValueType[]) {
+  for (const type of ["string", "boolean", "integer", "number", "string_list"] as GraphValueType[]) {
     if (validValue(value, type)) return type;
   }
   throw new GraphFunctionError("type_mismatch", "Unsupported literal value.");

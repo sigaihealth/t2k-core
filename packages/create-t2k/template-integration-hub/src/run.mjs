@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  canonicalSourceMappingHash,
   executeSourceMapping,
   reconcileCanonicalRecords,
   validateOntologyPackManifest,
@@ -73,6 +74,7 @@ assert.equal(
 );
 
 const compilation = compileOntologyPackSet({
+  mode: "deployment",
   manifests: [manifest],
   roots: [
     {
@@ -83,15 +85,18 @@ const compilation = compileOntologyPackSet({
 });
 assert.equal(compilation.status, "valid", JSON.stringify(compilation.diagnostics));
 
-const mapping = manifest.sourceMappings.find(
-  (candidate) => candidate.id === "synthetic_party_record_v1"
-);
+const mapping = compilation.definitions.find(
+  (candidate) => candidate.definitionKind === "source_mapping" &&
+    candidate.ontologyId === manifest.ontologyId &&
+    candidate.localId === "synthetic_party_record_v1"
+)?.body;
 assert.ok(mapping, "The integration-hub source mapping is missing.");
 
 const mappedResults = sourceRecords.map((sourceRecord) => {
   const { payload, ...envelopeMetadata } = sourceRecord;
   return executeSourceMapping({
     mapping,
+    expectedMappingHash: canonicalSourceMappingHash(mapping),
     envelope: {
       ...envelopeMetadata,
       payload: structuredClone(payload),

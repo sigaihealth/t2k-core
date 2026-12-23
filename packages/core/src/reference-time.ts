@@ -1,5 +1,7 @@
+// Date stores milliseconds. Permit additional zero padding, never truncate
+// nonzero digits and turn a future claim or late event into an on-time one.
 const EXPLICIT_TIMESTAMP =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/i;
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3}0*)?(Z|([+-])(\d{2}):(\d{2}))$/i;
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 function validCalendarDate(date: string) {

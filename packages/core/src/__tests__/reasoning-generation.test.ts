@@ -63,6 +63,19 @@ describe("automatic graph function authoring", () => {
     walk(schema);
   });
 
+  it("matches safe integer literals and widening integer arguments in the generated projection schema", () => {
+    const value = structuredClone(contract);
+    value.template.inputs = { jobId: "string", days: "integer" };
+    value.template.output.fields = { days: "integer", hours: "number" };
+    const validate = new Ajv({ strict: true }).compile(graphGenerationProgramSchema(value));
+    const project = (literal: number) => ({ steps: [steps[0], {
+      id: "result", op: "project", from: "job", fields: { days: { literal }, hours: { argument: "days" } },
+    }], return: "result" });
+    expect(validate(project(1)), JSON.stringify(validate.errors)).toBe(true);
+    expect(validate(project(1.5))).toBe(false);
+    expect(validate(project(Number.MAX_SAFE_INTEGER + 1))).toBe(false);
+  });
+
   it("preserves pinned constraints and reference hashes in a conservative ontology dependency subset", () => {
     const value: any = structuredClone(contract);
     const unrelated = { ...(value.ontology.manifests[0] as any), ontologyId: "unrelated.pack", objectTypes: [value.ontology.manifests[0].objectTypes[0]], reasoningFunctions: [], description: "Unrelated root" };
@@ -156,6 +169,21 @@ describe("automatic graph function authoring", () => {
       return JSON.stringify({ steps, return: returned });
     });
     expect(result.attempts.map((item) => item.status)).toEqual(["compile_failed", "ready"]);
+  });
+
+  it("clears the previous repair candidate when the next response is malformed JSON", async () => {
+    const bad = { steps: [{ op: "lookup", id: "bad" }], return: "bad" };
+    const result = await generateGraphFunction(contract, async (request) => {
+      if (request.attempt === 1) return bad;
+      if (request.attempt === 2) {
+        expect(request.previousProgram).toEqual(bad);
+        return "{broken";
+      }
+      expect(request.feedback).toContain("The program must contain valid JSON.");
+      expect(request.previousProgram).toBeNull();
+      return { steps, return: returned };
+    });
+    expect(result.attempts.map((attempt) => attempt.status)).toEqual(["compile_failed", "compile_failed", "ready"]);
   });
 
   it.each([

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { JsonObject, JsonValue } from "./types.js";
 import {
   parseOntologyPackManifest,
+  validateOntologyPackManifest,
   type OntologyPackManifest,
 } from "./manifest.js";
 
@@ -88,9 +89,9 @@ export interface CompileOntologyPackSetInput {
 }
 
 interface SemanticVersion {
-  major: number;
-  minor: number;
-  patch: number;
+  major: string;
+  minor: string;
+  patch: string;
   prerelease: string | null;
 }
 
@@ -135,14 +136,18 @@ function parseSemanticVersion(value: string): SemanticVersion | null {
     value.trim()
   );
 
-  if (!match) {
+  if (
+    !match ||
+    match.slice(1, 4).some((part) => part && /^0\d/.test(part)) ||
+    match[4]?.split(".").some((part) => !part || /^0\d+$/.test(part))
+  ) {
     return null;
   }
 
   return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3] ?? 0),
+    major: match[1],
+    minor: match[2],
+    patch: match[3] ?? "0",
     prerelease: match[4] ?? null,
   };
 }
@@ -156,6 +161,11 @@ function compareSemanticVersions(left: string, right: string) {
   }
 
   return compareParsedVersion(parsedLeft, parsedRight);
+}
+
+// Numeric identifiers have no leading zeros and may exceed Number.MAX_SAFE_INTEGER.
+function compareVersionNumbers(left: string, right: string) {
+  return left.length - right.length || compareCanonicalStrings(left, right);
 }
 
 function comparePrereleaseIdentifiers(left: string, right: string) {
@@ -178,7 +188,7 @@ function comparePrereleaseIdentifiers(left: string, right: string) {
     const rightNumeric = /^\d+$/.test(rightPart);
 
     if (leftNumeric && rightNumeric) {
-      return Number(leftPart) - Number(rightPart);
+      return compareVersionNumbers(leftPart, rightPart);
     }
     if (leftNumeric) return -1;
     if (rightNumeric) return 1;
@@ -193,13 +203,13 @@ function compareParsedVersion(
   right: SemanticVersion
 ) {
   if (left.major !== right.major) {
-    return left.major - right.major;
+    return compareVersionNumbers(left.major, right.major);
   }
   if (left.minor !== right.minor) {
-    return left.minor - right.minor;
+    return compareVersionNumbers(left.minor, right.minor);
   }
   if (left.patch !== right.patch) {
-    return left.patch - right.patch;
+    return compareVersionNumbers(left.patch, right.patch);
   }
   if (left.prerelease === right.prerelease) {
     return 0;
@@ -289,17 +299,17 @@ export function satisfiesOntologyVersionRange(
       return false;
     }
 
-    if (minimum.major > 0) {
+    if (minimum.major !== "0") {
       return version.major === minimum.major;
     }
 
-    if (minimum.minor > 0) {
-      return version.major === 0 && version.minor === minimum.minor;
+    if (minimum.minor !== "0") {
+      return version.major === "0" && version.minor === minimum.minor;
     }
 
     return (
-      version.major === 0 &&
-      version.minor === 0 &&
+      version.major === "0" &&
+      version.minor === "0" &&
       version.patch === minimum.patch
     );
   }
@@ -458,8 +468,6 @@ function buildDefinitions(
   const specializationEdges = new Map<string, string>();
 
   for (const manifest of manifests) {
-    const inherited = !rootIdentities.has(manifestIdentity(manifest));
-
     for (const objectType of manifest.objectTypes) {
       const objectReference = localObjectReference(
         manifest.ontologyId,
@@ -514,7 +522,13 @@ function buildDefinitions(
         }
       }
     }
+  }
 
+  // Resolve the complete specialization graph before checking mappings that
+  // reference a type declared in another pack.
+  for (const manifest of manifests) {
+    const inherited = !rootIdentities.has(manifestIdentity(manifest));
+    const relationshipKeys = new Set<string>();
     manifest.structuralRelationships.forEach((relationship, index) => {
       const source = resolveObjectReference(
         manifest.ontologyId,
@@ -538,6 +552,19 @@ function buildDefinitions(
         return;
       }
 
+      // Preserve the published relation key but compare resolved endpoints.
+      const key = canonicalJson([source, relationship.property, target]);
+      if (relationshipKeys.has(key)) {
+        addDiagnostic(diagnostics, {
+          level: "error",
+          code: "duplicate_definition",
+          ontologyId: manifest.ontologyId,
+          path: `structuralRelationships.${index}`,
+          message: `Relationship ${source}.${relationship.property} to ${target} is already declared.`,
+        });
+        return;
+      }
+      relationshipKeys.add(key);
       definitions.push(
         definition({
           definitionKey: `${manifest.ontologyId}:relation:${relationship.from}:${relationship.property}:${relationship.to}`,
@@ -583,6 +610,9 @@ function buildDefinitions(
       (value) => String(value.id)
     );
 
+    // Resolution metadata belongs to the compiled definition only. Keep the
+    // normalized manifest unchanged for provenance and its source hash.
+    const compiledMappings = [...manifest.sourceMappings];
     manifest.sourceMappings.forEach((mapping, mappingIndex) => {
       const fieldMappings = mapping.fieldMappings ?? [];
       const targetIdentity = mapping.targetIdentity ?? [];
@@ -659,84 +689,70 @@ function buildDefinitions(
           message: `Source mapping ${mapping.id} references unknown object type ${mapping.object}.`,
         });
       } else {
-        const validProperties = new Set<string>();
-        const canonicalPropertyByAlias = new Map<string, string>();
-        const declaredIdentityProperties = new Set<string>();
-        const declaredIdentityReferences: Array<{
-          objectReference: string;
-          objectId: string;
-          propertyReference: string;
-        }> = [];
+        // A property override is the same effective target on the child.
+        // Never infer an id by splitting a string, as ids may contain dots.
+        const propertyByAlias = new Map<string, string>();
+        const ambiguous = new Set<string>();
+        const identityRefs = new Set<string>();
         const visitedObjects = new Set<string>();
+        const targetId = objectTypes.get(targetObjectReference)!.id;
         let currentObjectReference: string | undefined = targetObjectReference;
         while (
           currentObjectReference &&
           !visitedObjects.has(currentObjectReference)
         ) {
           visitedObjects.add(currentObjectReference);
-          const currentObject = objectTypes.get(currentObjectReference);
-          for (const property of currentObject?.properties ?? []) {
-            const canonicalProperty = `${currentObjectReference}.${property.id}`;
+          const currentObject = objectTypes.get(currentObjectReference)!;
+          for (const property of currentObject.properties) {
             const aliases = [
               property.id,
-              `${mapping.object}.${property.id}`,
-              canonicalProperty,
+              `${targetId}.${property.id}`,
+              `${targetObjectReference}.${property.id}`,
+              `${currentObject.id}.${property.id}`,
+              `${currentObjectReference}.${property.id}`,
             ];
             for (const alias of aliases) {
-              validProperties.add(alias);
-              if (!canonicalPropertyByAlias.has(alias)) {
-                canonicalPropertyByAlias.set(alias, canonicalProperty);
-              }
+              const existing = propertyByAlias.get(alias);
+              if (existing && existing !== property.id) ambiguous.add(alias);
+              else propertyByAlias.set(alias, property.id);
             }
           }
-          for (const propertyReference of currentObject?.identity ?? []) {
-            declaredIdentityReferences.push({
-              objectReference: currentObjectReference,
-              objectId: currentObject?.id ?? "",
-              propertyReference,
-            });
+          for (const propertyReference of currentObject.identity) {
+            identityRefs.add(propertyReference);
           }
           currentObjectReference = specializationEdges.get(currentObjectReference);
         }
 
-        for (const identityReference of declaredIdentityReferences) {
-          const currentObject = objectTypes.get(identityReference.objectReference);
-          const localProperty = currentObject?.properties.find(
-            (property) =>
-              identityReference.propertyReference === property.id ||
-              identityReference.propertyReference ===
-                `${identityReference.objectId}.${property.id}` ||
-              identityReference.propertyReference ===
-                `${identityReference.objectReference}.${property.id}`
-          );
-          const canonicalProperty = localProperty
-            ? `${identityReference.objectReference}.${localProperty.id}`
-            : canonicalPropertyByAlias.get(identityReference.propertyReference);
-          if (canonicalProperty) {
-            declaredIdentityProperties.add(canonicalProperty);
-          }
+        const declaredIdentityProperties = new Set<string>();
+        for (const ref of identityRefs) {
+          const id = propertyByAlias.get(ref);
+          if (id && !ambiguous.has(ref)) declaredIdentityProperties.add(id);
         }
-
         const targetCounts = new Map<string, number>();
-        fieldMappings.forEach((fieldMapping, fieldIndex) => {
-          if (!validProperties.has(fieldMapping.targetProperty)) {
+        const compiledFields = fieldMappings.map((fieldMapping, fieldIndex) => {
+          const ref = fieldMapping.targetProperty;
+          const id = propertyByAlias.get(ref);
+          if (!id || ambiguous.has(ref)) {
             addDiagnostic(diagnostics, {
               level: "error",
-              code: "unknown_source_mapping_property",
+              code: !id ? "unknown_source_mapping_property" : "ambiguous_source_mapping_property",
               ontologyId: manifest.ontologyId,
               path: `sourceMappings.${mappingIndex}.fieldMappings.${fieldIndex}.targetProperty`,
-              message: `Source mapping ${mapping.id} targets unknown property ${fieldMapping.targetProperty} on ${targetObjectReference}.`,
+              message: `Source mapping ${mapping.id} targets ${!id ? "unknown" : "ambiguous"} property ${ref} on ${targetObjectReference}.`,
             });
-          } else {
-            const canonicalProperty = canonicalPropertyByAlias.get(
-              fieldMapping.targetProperty
-            ) as string;
-            targetCounts.set(
-              canonicalProperty,
-              (targetCounts.get(canonicalProperty) ?? 0) + 1
-            );
+            return fieldMapping;
           }
+          targetCounts.set(id, (targetCounts.get(id) ?? 0) + 1);
+          const ancestorQualified =
+            ref !== id && ref !== `${targetId}.${id}` && ref !== `${targetObjectReference}.${id}`;
+          if (/[.:]/.test(id) || targetId.includes(":") || ancestorQualified) {
+            return { ...fieldMapping, resolvedTargetProperty: id };
+          }
+          return fieldMapping;
         });
+        if (mapping.fieldMappings) {
+          compiledMappings[mappingIndex] = { ...mapping, fieldMappings: compiledFields };
+        }
 
         for (const [canonicalProperty, count] of targetCounts) {
           if (count > 1) {
@@ -752,20 +768,20 @@ function buildDefinitions(
 
         const canonicalIdentityProperties = new Set<string>();
         targetIdentity.forEach((propertyReference, identityIndex) => {
-          if (!validProperties.has(propertyReference)) {
+          const canonicalProperty = propertyByAlias.get(propertyReference);
+          if (!canonicalProperty || ambiguous.has(propertyReference)) {
             addDiagnostic(diagnostics, {
               level: "error",
-              code: "unknown_source_mapping_identity_property",
+              code: !canonicalProperty
+                ? "unknown_source_mapping_identity_property"
+                : "ambiguous_source_mapping_identity_property",
               ontologyId: manifest.ontologyId,
               path: `sourceMappings.${mappingIndex}.targetIdentity.${identityIndex}`,
-              message: `Source mapping ${mapping.id} identifies records with unknown property ${propertyReference} on ${targetObjectReference}.`,
+              message: `Source mapping ${mapping.id} identifies records with ${!canonicalProperty ? "unknown" : "ambiguous"} property ${propertyReference} on ${targetObjectReference}.`,
             });
             return;
           }
 
-          const canonicalProperty = canonicalPropertyByAlias.get(
-            propertyReference
-          ) as string;
           if (!declaredIdentityProperties.has(canonicalProperty)) {
             addDiagnostic(diagnostics, {
               level: "error",
@@ -840,7 +856,7 @@ function buildDefinitions(
 
     addCollection(
       "source_mapping",
-      manifest.sourceMappings,
+      compiledMappings,
       (value) => String(value.id)
     );
     addCollection(
@@ -957,22 +973,12 @@ function buildDefinitions(
   return definitions;
 }
 
-function contextValueState(value: unknown) {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const state = (value as Record<string, unknown>).state;
-    return typeof state === "string" ? state : "known";
-  }
-
-  return value === undefined ? "missing" : "known";
-}
-
-function contextValue(value: unknown) {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const record = value as Record<string, unknown>;
-    return Object.hasOwn(record, "value") ? record.value : value;
-  }
-
-  return value;
+function isContextValue(value: unknown): boolean {
+  if (typeof value === "string") return value.trim().length > 0;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "boolean") return true;
+  if (Array.isArray(value)) return value.length > 0;
+  return value !== null && typeof value === "object" && Object.keys(value).length > 0;
 }
 
 function validateContextRequirements(
@@ -986,70 +992,77 @@ function validateContextRequirements(
       ontologyId: manifest.ontologyId,
     }))
   );
-  const byDimensionId = new Map<string, (typeof requirements)[number]>();
+  const byDimensionId = new Map<string, string>();
 
   for (const requirement of requirements) {
-    const existing = byDimensionId.get(requirement.id);
-
-    if (existing && canonicalJson(existing) !== canonicalJson(requirement)) {
+    const { id, ontologyId, sourceRequired, allowedValues } = requirement;
+    const path = `contextDimensions.${id}`;
+    const constraints = canonicalJson({
+      requirement: requirement.requirement,
+      sourceRequired,
+      allowedValues: [...allowedValues].sort(compareCanonicalStrings),
+    });
+    const existing = byDimensionId.get(id);
+    if (existing && existing !== constraints) {
       addDiagnostic(diagnostics, {
         level: "review",
         code: "context_requirement_conflict",
-        ontologyId: requirement.ontologyId,
-        path: `contextDimensions.${requirement.id}`,
-        message: `Context dimension ${requirement.id} has incompatible requirements across packs.`,
+        ontologyId,
+        path,
+        message: `Context dimension ${id} has incompatible requirements across packs.`,
       });
     } else if (!existing) {
-      byDimensionId.set(requirement.id, requirement);
+      byDimensionId.set(id, constraints);
     }
 
-    const supplied =
-      contextValues[`${requirement.ontologyId}:${requirement.id}`] ??
-      contextValues[requirement.id];
-    const suppliedState = contextValueState(supplied);
-    const suppliedValue = contextValue(supplied);
+    const qualified = `${ontologyId}:${id}`;
+    const key = Object.hasOwn(contextValues, qualified) ? qualified : id;
+    const present = Object.hasOwn(contextValues, key);
+    const supplied = present ? contextValues[key] : undefined;
+    const record = supplied && typeof supplied === "object" && !Array.isArray(supplied)
+      ? supplied as Record<string, unknown>
+      : null;
+    const state = record && Object.hasOwn(record, "state") ? record.state : "known";
+    const value = record ? (Object.hasOwn(record, "value") ? record.value : undefined) : supplied;
+    const known = present && state === "known";
+    const hasValue = isContextValue(value);
+    const explicitAbsence = state === "unknown" || state === "withheld" || state === "not_applicable";
 
-    if (
-      requirement.requirement === "required" &&
-      (suppliedState === "missing" || suppliedState === "unknown")
-    ) {
+    // Explicit absence remains distinct for optional dimensions. It cannot
+    // establish a required fact or carry a value past the allowed-values gate.
+    if (requirement.requirement === "required" && (!known || !hasValue)) {
       addDiagnostic(diagnostics, {
         level: "error",
         code: "missing_required_context",
-        ontologyId: requirement.ontologyId,
-        path: `contextDimensions.${requirement.id}`,
-        message: `Required context dimension ${requirement.id} has no reviewed value.`,
+        ontologyId,
+        path,
+        message: `Required context dimension ${id} has no reviewed value.`,
       });
     }
 
-    if (
-      requirement.allowedValues.length > 0 &&
-      suppliedState === "known" &&
-      typeof suppliedValue === "string" &&
-      !requirement.allowedValues.includes(suppliedValue)
-    ) {
+    if (present && (known
+      ? !hasValue || (allowedValues.length > 0 &&
+          (typeof value !== "string" || !allowedValues.includes(value)))
+      : !explicitAbsence || value != null)) {
       addDiagnostic(diagnostics, {
         level: "error",
         code: "invalid_context_value",
-        ontologyId: requirement.ontologyId,
-        path: `contextDimensions.${requirement.id}`,
-        message: `${suppliedValue} is not allowed for context dimension ${requirement.id}.`,
+        ontologyId,
+        path,
+        message: `Context dimension ${id} has an unsupported state or value.`,
       });
     }
 
-    if (requirement.sourceRequired && suppliedState === "known") {
-      const sourceRefs =
-        supplied && typeof supplied === "object" && !Array.isArray(supplied)
-          ? (supplied as Record<string, unknown>).sourceRefs
-          : null;
-
-      if (!Array.isArray(sourceRefs) || sourceRefs.length === 0) {
+    if (sourceRequired && known) {
+      const refs = record && Object.hasOwn(record, "sourceRefs") ? record.sourceRefs : null;
+      if (!Array.isArray(refs) || refs.length === 0 ||
+        Array.from(refs).some((ref) => typeof ref !== "string" || !ref.trim())) {
         addDiagnostic(diagnostics, {
           level: "error",
           code: "missing_context_source",
-          ontologyId: requirement.ontologyId,
-          path: `contextDimensions.${requirement.id}.sourceRefs`,
-          message: `Context dimension ${requirement.id} requires a source reference.`,
+          ontologyId,
+          path: `${path}.sourceRefs`,
+          message: `Context dimension ${id} requires nonblank source references.`,
         });
       }
     }
@@ -1102,17 +1115,32 @@ export function compileOntologyPackSet(
     });
 
     if (!manifest) {
+      const [first] = validateOntologyPackManifest(rawManifest).errors;
       addDiagnostic(diagnostics, {
         level: "error",
         code: "invalid_manifest",
-        path: `manifests.${index}`,
-        message: `Manifest ${index + 1} does not satisfy the T2K ontology-pack contract.`,
+        path: `manifests.${index}${first ? first.path.replaceAll("/", ".") : ""}`,
+        message: first
+          ? `Manifest ${index + 1} ${first.path} ${first.message}.`
+          : `Manifest ${index + 1} does not satisfy the T2K ontology-pack contract.`,
       });
       return;
     }
 
+    const version = parseSemanticVersion(manifest.ontologyVersion);
+    if (!version) {
+      addDiagnostic(diagnostics, {
+        level: "error",
+        code: "invalid_ontology_version",
+        ontologyId: manifest.ontologyId,
+        path: `manifests.${index}.ontologyVersion`,
+        message: "Expected a canonical ontology version without numeric leading zeros or empty components.",
+      });
+      return;
+    }
     const identity = manifestIdentity(manifest);
-    if (identities.has(identity)) {
+    const versionKey = canonicalJson([manifest.ontologyId, version]);
+    if (identities.has(versionKey)) {
       addDiagnostic(diagnostics, {
         level: "error",
         code: "duplicate_pack_version",
@@ -1123,7 +1151,7 @@ export function compileOntologyPackSet(
       return;
     }
 
-    identities.add(identity);
+    identities.add(versionKey);
     parsedManifests.push(manifest);
   });
 

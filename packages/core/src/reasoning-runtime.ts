@@ -183,6 +183,10 @@ export function executeGraphFunction(input: {
   }
   const considered = new Set<string>();
   const stepClaims = new Set<string>();
+  function inspect(claimId: string) {
+    considered.add(claimId);
+    stepClaims.add(claimId);
+  }
   const exclusions: GraphExclusion[] = [];
   const globalIssues: GraphIssue[] = [];
   const trace: GraphStepTrace[] = [];
@@ -194,7 +198,6 @@ export function executeGraphFunction(input: {
   function resolve(claims: GraphClaim[], temporal: boolean, edge: boolean): Resolution {
     tick(claims.length + 1);
     const claimIds = claims.map((claim) => claim.claimId);
-    claimIds.forEach((id) => { considered.add(id); stepClaims.add(id); });
     const current = claims.filter(inWindow);
     const issue = (code: string, message: string): Resolution => ({
       claimIds, supportingClaimIds: [], issue: { code, message },
@@ -228,11 +231,13 @@ export function executeGraphFunction(input: {
       supportingClaimIds: positive.map((claim) => claim.claimId) };
   }
   const cache = new Map<string, Resolution>();
-  function operand(value: GraphOperand, row: Row, stepId: string): { value?: GraphValue; issues: GraphIssue[] } {
+  function operand(value: GraphOperand, row: Row, stepId: string): {
+    value?: GraphValue; issues: GraphIssue[]; supportingClaimIds: string[];
+  } {
     tick();
-    if ("argument" in value) return { value: args[value.argument], issues: [] };
-    if ("literal" in value) return { value: value.literal, issues: [] };
-    if ("entity" in value) return { value: row.bindings[value.entity], issues: [] };
+    if ("argument" in value) return { value: args[value.argument], issues: [], supportingClaimIds: [] };
+    if ("literal" in value) return { value: value.literal, issues: [], supportingClaimIds: [] };
+    if ("entity" in value) return { value: row.bindings[value.entity], issues: [], supportingClaimIds: [] };
     const entityId = row.bindings[value.binding];
     const index = key(entityId, value.property);
     let resolution = cache.get(index);
@@ -241,10 +246,10 @@ export function executeGraphFunction(input: {
       resolution = resolve(properties.get(index) ?? [], property.body.temporal !== false, false);
       cache.set(index, resolution);
     }
-    resolution.claimIds.forEach((id) => { considered.add(id); stepClaims.add(id); });
-    resolution.supportingClaimIds.forEach((id) => row.claimIds.add(id));
+    resolution.claimIds.forEach(inspect);
     return {
       value: resolution.value,
+      supportingClaimIds: resolution.supportingClaimIds,
       issues: resolution.issue ? [{ ...resolution.issue, stepId, entityId, predicateRef: value.property }] : [],
     };
   }
@@ -259,6 +264,7 @@ export function executeGraphFunction(input: {
   if (graph.coverage === "partial") {
     globalIssues.push({ code: "incomplete_view", message: "The host has not established complete coverage for this graph view.", stepId: "snapshot" });
   }
+  const finalStep = definition.steps.at(-1)!;
   for (const step of definition.steps) {
     stepClaims.clear();
     const source = "from" in step ? rowsByStep.get(step.from)! : [];
@@ -283,6 +289,7 @@ export function executeGraphFunction(input: {
         const groups = new Map<string, GraphClaim[]>();
         for (const claim of relations.get(key(step.direction, original.bindings[step.source], step.relation)) ?? []) {
           tick();
+          inspect(claim.claimId);
           if (!inWindow(claim)) continue;
           const target = step.direction === "outgoing" ? claim.objectId! : claim.subjectId;
           if (!groups.has(target)) groups.set(target, []);
@@ -292,10 +299,11 @@ export function executeGraphFunction(input: {
           const resolved = resolve(claims, true, true);
           const row = copyRow(original);
           row.bindings[step.as] = target;
-          resolved.supportingClaimIds.forEach((id) => row.claimIds.add(id));
           if (resolved.value === false) {
-            exclusions.push({ stepId: step.id, bindings: row.bindings, reason: "An accepted negative claim excludes this relation.", claimIds: [...row.claimIds].sort() });
+            exclusions.push({ stepId: step.id, bindings: row.bindings, reason: "An accepted negative claim excludes this relation.",
+              claimIds: [...resolved.supportingClaimIds].sort() });
           } else {
+            resolved.supportingClaimIds.forEach((id) => row.claimIds.add(id));
             if (resolved.issue) row.issues.push({ ...resolved.issue, stepId: step.id, entityId: target, predicateRef: step.relation });
             push(rows, row);
           }
@@ -305,8 +313,8 @@ export function executeGraphFunction(input: {
       for (const original of source) {
         tick();
         const row = copyRow(original);
-        let rejected = false;
         const failed: number[] = [];
+        const failedClaims = new Set<string>();
         for (const [index, condition] of step.all.entries()) {
           const left = operand(condition.left, row, step.id);
           const right = operand(condition.right, row, step.id);
@@ -322,11 +330,15 @@ export function executeGraphFunction(input: {
             case "lt": matches = (left.value as number) < (right.value as number); break;
             case "lte": matches = (left.value as number) <= (right.value as number); break;
           }
-          if (!matches) { rejected = true; failed.push(index); }
+          if (!matches) failed.push(index);
+          // Only operands of failed comparisons establish this exclusion.
+          const support = matches ? row.claimIds : failedClaims;
+          left.supportingClaimIds.forEach((id) => support.add(id));
+          right.supportingClaimIds.forEach((id) => support.add(id));
         }
-        if (rejected) exclusions.push({
+        if (failed.length) exclusions.push({
           stepId: step.id, bindings: row.bindings,
-          reason: "Failed filter conditions: " + failed.join(", "), claimIds: [...row.claimIds].sort(),
+          reason: "Failed filter conditions: " + failed.join(", "), claimIds: [...failedClaims].sort(),
         });
         else push(rows, row);
       }
@@ -362,13 +374,20 @@ export function executeGraphFunction(input: {
       tick(rows.length * Math.ceil(Math.log2(Math.max(1, rows.length))));
       rows.sort((a, b) => compareCanonicalStrings(a.bindings[step.binding], b.bindings[step.binding]));
     } else if (step.op === "project") {
+      // Canonical field order also fixes issue order in intermediate trace hashes.
+      const fields = Object.entries(step.fields).sort(([a], [b]) => compareCanonicalStrings(a, b));
       for (const original of source) {
         tick();
         const row = copyRow(original);
-        for (const [field, value] of Object.entries(step.fields)) {
+        for (const [field, value] of fields) {
           const resolved = operand(value, row, step.id);
           row.issues.push(...resolved.issues);
           if (resolved.value !== undefined) row.values[field] = resolved.value;
+          // A projection can only be returned or consumed by a final aggregate.
+          // Count depends on row membership alone. Other aggregates read one field.
+          if (finalStep.op !== "aggregate" || finalStep.field === field) {
+            resolved.supportingClaimIds.forEach((id) => row.claimIds.add(id));
+          }
         }
         push(rows, row);
       }
@@ -410,7 +429,6 @@ export function executeGraphFunction(input: {
     .sort(([a], [b]) => compareCanonicalStrings(a, b)).map(([, issue]) => issue);
   const value = issues.length > 0 ? null : definition.output.kind === "scalar" ? scalar :
     resultRows.map((row) => row.values).sort((a, b) => compareCanonicalStrings(canonicalJson(a), canonicalJson(b)));
-  const finalStep = definition.steps.at(-1)!;
   const supportRows = finalStep.op === "aggregate" ? rowsByStep.get(finalStep.from)! : resultRows;
   const supportingClaimIds = issues.length > 0 ? [] : [...new Set(supportRows.flatMap((row) => [...row.claimIds]))].sort();
   const result: Omit<GraphFunctionResult, "resultHash"> = {
