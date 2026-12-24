@@ -29,11 +29,39 @@ subpaths are server-side modules.
 
 Source mapping, canonical reconciliation, entity resolution, purpose-access,
 and persisted reconciliation-review APIs remain available in this
-`@t2kai/core@0.9.0` stable release.
+`@t2kai/core@0.10.0` stable release.
+
+## OWL lineage and replay
+
+Use `@t2kai/core/owl-lineage` for conclusions that depend on earlier
+inferences. Supply the explicit statements and schema from a single
+RDF/JS graph. Each fact records its depth, whether the source asserted
+it, and its supporting premises and schema. A fact can have more than
+one derivation.
+
+```ts
+import {
+  compareOwlLineage, deriveOwlLineage, verifyOwlLineage,
+} from "@t2kai/core/owl-lineage";
+
+const source = Array.from(assertedQuads);
+const before = deriveOwlLineage(source);
+if (!verifyOwlLineage(source, before)) throw new Error("Replay failed");
+const after = deriveOwlLineage(editedQuads);
+const { lost, gained, changed } = compareOwlLineage(before, after);
+```
+
+The [worked example](https://github.com/sigaihealth/t2k-core/blob/core-v0.10.0/docs/releases/0.10.0.md)
+traces a three-step conclusion to an order line and shows the effect of
+removing one assertion. Store reports with the source snapshot and the
+same access restrictions. Replay depends on the original blank node
+labels. The bounded profile supports named hierarchies, domain and
+range, inverse, symmetric and transitive properties, and chains of two
+through eight properties.
 
 ## OWL proof queries
 
-Core 0.9.0 adds an optional, dependency-free `@t2kai/core/owl-proofs` entry
+Core 0.9.0 introduced an optional, dependency-free `@t2kai/core/owl-proofs` entry
 point. Pass RDF/JS quads for one asserted graph, including blank nodes in
 OWL lists. The compiler generates a bounded SPARQL query for proof rows.
 The verifier independently checks the returned proofs against the asserted

@@ -64,9 +64,12 @@ Use complete prerelease versions in signed tags, for example
 `core-v0.5.0-rc.1`. A successful RC must leave existing `latest` tags unchanged.
 Record both `next` and `latest` with `npm view <package> dist-tags --json`.
 
-Core 0.9.0 adds the optional OWL proof module. Publish only `core-v0.9.0`.
-The adapter and scaffold source pins follow Core 0.9.0 for local checks.
-See the [upgrade notes](releases/0.9.0.md).
+Core 0.10.0 adds the optional OWL lineage module. Publish only `core-v0.10.0`.
+The adapter and scaffold source pins follow Core 0.10.0 for local checks.
+See the [upgrade notes](releases/0.10.0.md).
+
+Core 0.9.0 introduced the optional OWL proof module in a Core-only
+release. See the [upgrade notes](releases/0.9.0.md).
 
 Core 0.8.2 was a Core-only patch. Publish only `core-v0.8.2`. The adapter
 and scaffold source pins follow 0.8.2 for local checks. The published

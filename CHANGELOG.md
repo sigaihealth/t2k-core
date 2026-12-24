@@ -4,6 +4,17 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
+## [0.10.0] - 2026-12-23
+
+### Added
+
+- Trace multi-step inferences through the optional `@t2kai/core/owl-lineage`
+  entry point. Replay a report against its source graph and compare
+  conclusions and their supporting paths after an edit.
+- Keep `@t2kai/core/owl-proofs` available for direct SPARQL evidence.
+  The T2K v1 manifest is unchanged. See the
+  [upgrade notes](docs/releases/0.10.0.md).
+
 ## [0.9.0] - 2026-12-23
 
 ### Added
