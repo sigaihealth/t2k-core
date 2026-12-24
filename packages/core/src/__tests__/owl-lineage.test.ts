@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { semanticHash } from "../compiler.js";
 import {
   compareOwlLineage, deriveOwlLineage, owlTriple, verifyOwlLineage,
   type OwlLineage, type OwlTriple,
@@ -117,6 +118,41 @@ describe("bounded multi-round lineage", () => {
     expect(fact(r, y, a, x).derivations.some(p => p.rule === "symmetric")).toBe(true);
     expect(fact(r, x, a, w).derivations.some(p => p.rule === "transitive")).toBe(true);
     expect(deriveOwlLineage(input.reverse())).toEqual(r);
+  });
+});
+
+describe("the cost of long transitive chains", () => {
+  const n = (i: number) => "urn:n" + String(i).padStart(3, "0"), sub = rdfs + "subPropertyOf";
+  const links = (count: number, at = (i: number) => i) => [q(a, type, owl + "TransitiveProperty"),
+    ...Array.from({ length: count }, (_, i) => q(n(at(i)), a, n(at(i + 1))))];
+
+  it.each([
+    ["in order", (i: number) => i],
+    ["reversed", (i: number) => 66 - i],
+    ["scattered", (i: number) => i * 30 % 67],
+  ])("keeps every way to combine 66 links, with identifiers %s", (_, at) => {
+    const report = deriveOwlLineage(links(66, at));
+    expect(report.facts).toHaveLength(1 + 66 * 67 / 2);
+    expect(fact(report, n(at(0)), a, n(at(66))).derivations).toHaveLength(65);
+    expect(verifyOwlLineage(links(66, at), report)).toBe(true);
+    expect(() => deriveOwlLineage(links(67))).toThrow(/maxDerivations exceeded/);
+  });
+
+  it("reports exactly what the previous engine reported, within the steps that it needed", () => {
+    const mesh = [...links(6), q(n(6), a, n(0)), q(n(2), b, n(5)), q(b, sub, a),
+      q(a, owl + "inverseOf", c), q(c, type, owl + "SymmetricProperty"), ...path(b, [a, c])];
+    // One fact gains support in every round while many conclusions rest on it,
+    // so ranking takes more steps than searching all support did.
+    const step = (i: number) => "urn:s" + String(i).padStart(2, "0"), top = "urn:t", symmetric = owl + "SymmetricProperty";
+    const fan = [q(x, step(0), y), q(step(12), sub, step(0)), q(step(5), type, symmetric), q("urn:u0", type, symmetric),
+      ...Array.from({ length: 12 }, (_, i) => [q(step(i), sub, step(i + 1)), q(step(i), sub, top)]).flat(),
+      ...Array.from({ length: 24 }, (_, i) => q(top, sub, "urn:u" + i))];
+    // Smallest sufficient maxSteps and report hash, both from the published Core 0.12.0-rc.1.
+    for (const [input, maxSteps, hash] of [
+      [links(21), 834_403, "bd5da487056c5dba63a686a671563c293d032714128d6a7f9b3c12ef455ea98f"],
+      [mesh, 102_818, "ef9f78f431c0987d3f506c0c7261cb59c08ce434cd715281f7d1bbecec6fb859"],
+      [fan, 657, "f0a5838b5726f3c2f7cb6aa4d5bd0c1972d3936a14d73b182e4f3616e9378a2a"],
+    ] as const) expect(semanticHash(deriveOwlLineage(input, { maxSteps }))).toBe(hash);
   });
 });
 

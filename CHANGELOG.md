@@ -10,6 +10,9 @@ rules in the versioned specification.
   not read, such as `^1`, `1.x` or `>= 1.0.0`, as `unsupported_version_range`.
   It was reported as `missing_dependency` or `missing_optional_dependency`.
   Accepted ranges, selected packs and resolution hashes are unchanged.
+- OWL lineage no longer searches all earlier support for every alternative
+  derivation. Runs of up to 66 transitive links fit the limits, up from 21.
+  Reports are unchanged, and graphs that fit `maxSteps` before still do.
 
 ## [0.12.0-rc.1] — candidate preparation (unpublished)
 

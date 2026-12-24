@@ -65,6 +65,9 @@ same access restrictions. Replay depends on the original blank node
 labels. The bounded profile supports named hierarchies, domain and
 range, inverse, symmetric and transitive properties, and chains of two
 through eight properties. A chain longer than eight fails closed by design.
+Every way to combine consecutive links of a transitive property is kept as a
+derivation, so a run of about 50 links (at most 66, with short identifiers)
+reaches the limits, and a longer one fails closed.
 Unsupported OWL predicates/declarations and anonymous schema expressions appear
 in optional replay-bound `profileWarnings`; their asserted triples are retained,
 but these constructs do not produce inferences. A verified report is not a full
