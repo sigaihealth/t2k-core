@@ -102,6 +102,23 @@ function compile(manifest: unknown) {
 }
 
 describe("source-mapping compiler integrity", () => {
+  it("preserves strict field validation in parsed and compiled manifests and checks the ontology datatype", () => {
+    const legacy=baseManifest();
+    const profile={profile:"t2k.source-field-validation.v1",enumMode:"closed",sourceDatatype:"string",targetDatatype:"string"};
+    const strict=structuredClone(legacy);
+    Object.assign(strict.sourceMappings[0].fieldMappings[0],{validation:profile,valueMap:{A:"A"}});
+    expect(validateOntologyPackManifest(strict).valid).toBe(true);
+    expect(parseOntologyPackManifest(strict)?.sourceMappings[0].fieldMappings?.[0].validation).toEqual(profile);
+    const result=compile(strict);
+    expect(result.status).toBe("valid");
+    expect(result.resolutionHash).not.toBe(compile(legacy).resolutionHash);
+    expect(JSON.stringify(result.definitions)).toContain("t2k.source-field-validation.v1");
+    strict.objectTypes[0].properties[0].valueType="number";
+    expect(compile(strict).diagnostics).toContainEqual(expect.objectContaining({code:"invalid_source_field_validation"}));
+    Object.assign(strict.sourceMappings[0].fieldMappings[0],{valueMap:{}});
+    expect(validateOntologyPackManifest(strict).valid).toBe(false);
+    expect(parseOntologyPackManifest(legacy)?.sourceMappings[0].fieldMappings?.[0]).not.toHaveProperty("validation");
+  });
   it("compiles a graph against the same resolution as a multi-field deployment", () => {
     const manifest = baseManifest();
     const fields = manifest.sourceMappings[0].fieldMappings;

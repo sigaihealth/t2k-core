@@ -13,6 +13,7 @@ import {
   parseExplicitTimestamp,
 } from "./reference-time.js";
 import { snapshotJsonObject } from "./reference-json-input.js";
+import { sourceFieldValidationContractError, sourceFieldValueMatchesDatatype } from "./source-field-validation.js";
 import type { JsonObject, JsonValue } from "./types.js";
 
 export const SOURCE_AUTHENTICATION_STATES = [
@@ -421,6 +422,7 @@ function isExecutableFieldMapping(
     ) &&
     isRecord(valueMap) &&
     Object.values(valueMap).every(isPrimitiveJsonValue) &&
+    sourceFieldValidationContractError(value) === null &&
     isNonblankString(value.authorityDomain) &&
     typeof value.conflictPolicy === "string" &&
     CONFLICT_POLICIES.has(
@@ -765,6 +767,13 @@ export function executeSourceMapping(
     );
   }
   if (rawFieldMappingCount !== fieldMappings.length) {
+    for (const rawField of Array.isArray(mapping.fieldMappings) ? mapping.fieldMappings : []) {
+      if (!isRecord(rawField)) continue;
+      const contractError = sourceFieldValidationContractError(rawField);
+      if (contractError) issues.push(issue("invalid_source_field_validation","error",contractError,
+        typeof rawField.sourcePath === "string" ? rawField.sourcePath : null,
+        typeof rawField.targetProperty === "string" ? rawField.targetProperty : null));
+    }
     issues.push(
       issue(
         "invalid_source_field_mapping",
@@ -1202,7 +1211,17 @@ export function executeSourceMapping(
       continue;
     }
 
-    const normalization = normalizeValue(sourceValue, field.normalizations);
+    const validation = field.validation;
+    if (validation && (sourceValue === null ? validation.allowNull !== true :
+        validation.sourceDatatype !== undefined && !sourceFieldValueMatchesDatatype(sourceValue,validation.sourceDatatype))) {
+      issues.push(issue("source_field_datatype_mismatch","review",
+        `Source field ${field.sourcePath} does not conform to its reviewed source datatype or null policy.`,
+        field.sourcePath,field.targetProperty));
+      continue;
+    }
+
+    const normalization = validation?.allowNull && sourceValue === null
+      ? { valid:true, value:null } as const : normalizeValue(sourceValue, field.normalizations);
     if (!normalization.valid) {
       issues.push(
         issue(
@@ -1213,6 +1232,13 @@ export function executeSourceMapping(
           field.targetProperty
         )
       );
+      continue;
+    }
+    if (validation?.enumMode === "closed" && normalization.value !== null &&
+        (typeof normalization.value === "object" || !Object.hasOwn(field.valueMap,String(normalization.value)))) {
+      issues.push(issue("source_field_unknown_enum_code","review",
+        `Source field ${field.sourcePath} has no entry in the reviewed closed value map.`,
+        field.sourcePath,field.targetProperty));
       continue;
     }
     const normalized = applyValueMap(normalization.value, field.valueMap);
@@ -1227,6 +1253,13 @@ export function executeSourceMapping(
           field.targetProperty
         )
       );
+      continue;
+    }
+    if (validation && (normalized === null ? validation.allowNull !== true :
+        !sourceFieldValueMatchesDatatype(normalized,validation.targetDatatype))) {
+      issues.push(issue("target_field_datatype_mismatch","review",
+        `Source field ${field.sourcePath} does not produce the reviewed target datatype.`,
+        field.sourcePath,field.targetProperty));
       continue;
     }
     fields.push({

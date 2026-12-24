@@ -563,6 +563,9 @@
             ]
           }
         },
+        "validation": {
+          "$ref": "#/$defs/sourceFieldValidation"
+        },
         "authorityDomain": {
           "type": "string",
           "minLength": 1,
@@ -571,7 +574,36 @@
         "conflictPolicy": {
           "enum": ["preserve_all", "prefer_authority", "require_review"]
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["validation"], "properties": {"validation": {"type": "object", "properties": {"enumMode": {"const": "closed"}}}}},
+          "then": {"properties": {"valueMap": {"type": "object", "minProperties": 1}}}
+        },
+        {
+          "if": {"properties": {"required": {"const": true}}},
+          "then": {"properties": {"validation": {"type": "object", "properties": {"allowNull": {"const": false}}}}}
+        }
+      ]
+    },
+    "sourceFieldValidation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "enumMode", "targetDatatype"],
+      "properties": {
+        "profile": {"const": "t2k.source-field-validation.v1"},
+        "enumMode": {"enum": ["partial", "closed"]},
+        "sourceDatatype": {"$ref": "#/$defs/sourceFieldDatatype"},
+        "targetDatatype": {"$ref": "#/$defs/sourceFieldDatatype"},
+        "allowNull": {"type": "boolean"}
+      },
+      "allOf": [{
+        "if": {"properties": {"enumMode": {"const": "closed"}}},
+        "then": {"required": ["sourceDatatype"], "properties": {"sourceDatatype": {"enum": ["string", "number", "integer", "boolean"]}}}
+      }]
+    },
+    "sourceFieldDatatype": {
+      "enum": ["string", "number", "integer", "boolean", "string_list", "date", "timestamp", "object", "array", "json"]
     },
     "authorityRule": {
       "type": "object",

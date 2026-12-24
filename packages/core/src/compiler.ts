@@ -3,6 +3,7 @@ import { canonicalJson, compareCanonicalStrings, stableJsonValue } from "./canon
 export { canonicalJson, compareCanonicalStrings } from "./canonical-json.js";
 
 import type { JsonObject } from "./types.js";
+import { sourceFieldValidationContractError } from "./source-field-validation.js";
 import {
   parseOntologyPackManifest,
   validateOntologyPackManifest,
@@ -662,6 +663,7 @@ function buildDefinitions(
         // A property override is the same effective target on the child.
         // Never infer an id by splitting a string, as ids may contain dots.
         const propertyByAlias = new Map<string, string>();
+        const propertyTypes = new Map<string, Set<string>>();
         const ambiguous = new Set<string>();
         const identityRefs = new Set<string>();
         const visitedObjects = new Set<string>();
@@ -674,6 +676,9 @@ function buildDefinitions(
           visitedObjects.add(currentObjectReference);
           const currentObject = objectTypes.get(currentObjectReference)!;
           for (const property of currentObject.properties) {
+            const types = propertyTypes.get(property.id) ?? new Set<string>();
+            types.add(property.valueType);
+            propertyTypes.set(property.id, types);
             const aliases = [
               property.id,
               `${targetId}.${property.id}`,
@@ -711,6 +716,18 @@ function buildDefinitions(
               message: `Source mapping ${mapping.id} targets ${!id ? "unknown" : "ambiguous"} property ${ref} on ${targetObjectReference}.`,
             });
             return fieldMapping;
+          }
+          if (fieldMapping.validation !== undefined) {
+            const contractError = sourceFieldValidationContractError(fieldMapping);
+            const types = propertyTypes.get(id);
+            if (contractError || types?.size !== 1 || !types.has(fieldMapping.validation.targetDatatype)) {
+              addDiagnostic(diagnostics,{
+                level:"error", code:"invalid_source_field_validation",
+                ontologyId:manifest.ontologyId,
+                path:`sourceMappings.${mappingIndex}.fieldMappings.${fieldIndex}.validation`,
+                message:contractError ?? "Validated target datatype must exactly match the unambiguous ontology property valueType.",
+              });
+            }
           }
           targetCounts.set(id, (targetCounts.get(id) ?? 0) + 1);
           const ancestorQualified =
