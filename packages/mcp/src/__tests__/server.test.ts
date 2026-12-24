@@ -1377,7 +1377,7 @@ describePostgres("T2K MCP Postgres mode", () => {
         arguments: {},
       });
       expect(structuredResult(snapshot)).toMatchObject({
-        schemaVersion: 2,
+        schemaVersion: 3,
         eventChain: { valid: true },
       });
 
@@ -1391,4 +1391,22 @@ describePostgres("T2K MCP Postgres mode", () => {
       await runtime.close();
     }
   });
+  it("fails both MCP snapshot surfaces closed when the configured bound is exceeded", async () => {
+    const runtime = await createT2kMcpRuntime({connectionString: databaseUrl,autoMigrate:true,
+      allowMutations:true,actorId:"agent:bounded-snapshot",lifecycleSnapshotLimits:{maxRows:1,maxBytes:1000}});
+    const client=await connect(runtime);
+    try {
+      const suffix=randomUUID();
+      const created=await client.callTool({name:"create_reasoning_policy",arguments:{policyKey:"bounded-"+suffix,label:"Bounded synthetic policy",decisionType:"bounded."+suffix}});
+      expect(created.isError).not.toBe(true);
+      const result=await client.callTool({name:"get_lifecycle_snapshot",arguments:{}});
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).toContain("no partial snapshot");
+      const resource=await client.readResource({uri:"t2k://lifecycle/snapshot"});
+      const body=JSON.parse((resource.contents[0] as {text:string}).text);
+      expect(body).toEqual({error:expect.stringContaining("no partial snapshot")});
+      expect((await client.callTool({name:"get_active_policy",arguments:{decisionType:"bounded."+suffix}})).isError).not.toBe(true);
+    } finally {await client.close();await runtime.close();}
+  });
+
 });

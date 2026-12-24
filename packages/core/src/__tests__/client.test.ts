@@ -58,4 +58,26 @@ describe("T2kClient", () => {
       message: "T2K API returned a non-JSON response with status 200.",
     });
   });
+  it("refuses redirects and never forwards API credentials to another endpoint", async () => {
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.redirect).toBe("manual");
+      expect(new Headers(init?.headers).get("x-api-key")).toBe("test-key");
+      return new Response("",{status:302,headers:{location:"https://unrelated.invalid/"}});
+    });
+    const client = new T2kClient({baseUrl:"https://studio.t2k.ai",apiKey:"test-key",fetch:fetcher as typeof fetch});
+    await expect(client.listKnowledgeGraphs()).rejects.toMatchObject({status:302});
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it("bounds nonresponsive fetches and response bodies without retrying mutations", async () => {
+    let signal:AbortSignal | null | undefined;
+    const client = new T2kClient({baseUrl:"https://studio.t2k.ai",timeoutMs:10,fetch:((_,init)=> {
+      signal=init?.signal; return new Promise(()=>{});
+    }) as typeof fetch});
+    await expect(client.listKnowledgeGraphs()).rejects.toMatchObject({status:408});
+    expect(signal?.aborted).toBe(true);
+    const bodyClient = new T2kClient({baseUrl:"https://studio.t2k.ai",timeoutMs:10,
+      fetch:(async()=>({ok:true,status:200,text:()=>new Promise(()=>{})})) as unknown as typeof fetch});
+    await expect(bodyClient.listKnowledgeGraphs()).rejects.toMatchObject({status:408});
+  });
+
 });

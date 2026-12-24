@@ -1,6 +1,6 @@
 {
   "name": "@t2kai/core",
-  "version": "0.10.0",
+  "version": "0.11.0-rc.2",
   "description": "Contracts, ontology pack compiler, and API client for governed T2K decision systems.",
   "license": "Apache-2.0",
   "keywords": [
@@ -60,7 +60,25 @@
       "default": "./dist/reference-postgres.js"
     },
     "./schema/t2k-ontology-pack.v1.json": "./dist/schema/t2k-ontology-pack.v1.schema.json",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./answer": {
+      "types": "./dist/answer.d.ts",
+      "import": "./dist/answer.js",
+      "default": "./dist/answer.js"
+    },
+    "./schema/t2k-answer.v1.json": "./dist/schema/t2k-answer.v1.schema.json",
+    "./composite-answer": {
+      "types": "./dist/composite-answer.d.ts",
+      "import": "./dist/composite-answer.js",
+      "default": "./dist/composite-answer.js"
+    },
+    "./schema/t2k-composite-answer.v1.json": "./dist/schema/t2k-composite-answer.v1.schema.json",
+    "./shadow-review": {
+      "types": "./dist/shadow-review.d.ts",
+      "import": "./dist/shadow-review.js",
+      "default": "./dist/shadow-review.js"
+    },
+    "./schema/t2k-shadow-review.v1.json": "./dist/schema/t2k-shadow-review.v1.schema.json"
   },
   "types": "./dist/index.d.ts",
   "scripts": {

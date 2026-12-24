@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import test from "node:test";
 import { selectReleaseChannel } from "./release-channel.mjs";
+import { verifyRegistryCoreDependency } from "./verify-core-registry-dependency.mjs";
 
 const packages = [
   ["@t2kai/core", "core-v", "core"],
@@ -40,4 +41,34 @@ for (const [packageName, prefix, workspace] of packages) {
 
 test("unknown package cannot select a publishing channel", () => {
   assert.throws(() => selectReleaseChannel({ packageName: "other", version: "0.5.0", tag: "core-v0.5.0" }));
+});
+
+const publishedCoreFixture=()=>({
+  dependentManifest:{name:"@t2kai/mcp",version:"0.6.0-rc.1",dependencies:{"@t2kai/core":"0.11.0-rc.2"}},
+  dependentTag:"mcp-v0.6.0-rc.1",coreManifest:{name:"@t2kai/core",version:"0.11.0-rc.2"},
+  registryCore:{name:"@t2kai/core",version:"0.11.0-rc.2",gitHead:"a".repeat(40),dist:{
+    integrity:"sha512-"+Buffer.alloc(64).toString("base64"),attestations:{url:"https://registry.npmjs.org/-/npm/v1/attestations/core",provenance:{predicateType:"https://slsa.dev/provenance/v1"}}
+  }},coreTags:{next:"0.11.0-rc.2",latest:"0.10.0"},coreTagType:"tag",coreTagCommit:"a".repeat(40)
+});
+test("verified downstream prerelease requires pinned, tagged, published and attested Core",()=>{
+  assert.equal(verifyRegistryCoreDependency(publishedCoreFixture()).channel,"next");
+  for(const mutate of [
+    v=>v.dependentManifest.dependencies["@t2kai/core"]="^0.11.0-rc.2",
+    v=>{v.dependentManifest.version="0.6.0";v.dependentTag="mcp-v0.6.0";},
+    v=>v.registryCore.gitHead="b".repeat(40),v=>v.coreTagType="commit",v=>v.registryCore.dist.integrity="sha512-bad",
+    v=>delete v.registryCore.dist.attestations,v=>v.coreTags.next="0.10.0",
+    v=>v.registryCore.version="0.10.0"
+  ]) {const input=publishedCoreFixture();mutate(input);assert.throws(()=>verifyRegistryCoreDependency(input));}
+  const scaffold=publishedCoreFixture();
+  scaffold.dependentManifest={name:"create-t2k",version:"0.7.0-rc.1"};scaffold.dependentTag="create-t2k-v0.7.0-rc.1";
+  scaffold.templatePins=["0.11.0-rc.2","0.11.0-rc.2"];
+  assert.equal(verifyRegistryCoreDependency(scaffold).channel,"next");
+  scaffold.templatePins[1]="0.8.0";assert.throws(()=>verifyRegistryCoreDependency(scaffold));
+});
+test("both downstream workflows verify Core registry preflight before publication",async()=>{
+  for(const pkg of ["mcp","create-t2k"]) {
+    const source=await fs.readFile(new URL(`../.github/workflows/release-${pkg}.yml`,import.meta.url),"utf8");
+    const gate=source.indexOf(`node scripts/verify-core-registry-dependency.mjs packages/${pkg}/package.json`);
+    assert.ok(gate>=0&&gate<source.indexOf("npm publish"));
+  }
 });

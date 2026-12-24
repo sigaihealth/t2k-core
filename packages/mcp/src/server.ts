@@ -118,6 +118,8 @@ export const T2K_MCP_PUBLIC_INPUT_LIMITS = Object.freeze({
   maxTotalTextCharacters: 2_000_000,
 });
 
+export const T2K_MCP_LIFECYCLE_SNAPSHOT_LIMITS = Object.freeze({ maxRows: 5_000, maxBytes: 4_000_000 });
+
 interface UnsafeInputSurface {
   message: string;
   path: Array<string | number>;
@@ -752,6 +754,7 @@ export interface T2kMcpCapabilities {
   tools: string[];
   omittedHumanGovernanceOperations: string[];
   inputLimits: typeof T2K_MCP_PUBLIC_INPUT_LIMITS;
+  lifecycleSnapshotLimits?: { maxRows: number; maxBytes: number };
 }
 
 export interface CreateT2kMcpRuntimeOptions {
@@ -763,6 +766,8 @@ export interface CreateT2kMcpRuntimeOptions {
   serverName?: string;
   serverVersion?: string;
   logger?: (message: string, error?: unknown) => void;
+  /** Host may tighten defaults, never loosen them. */
+  lifecycleSnapshotLimits?: { maxRows: number; maxBytes: number };
 }
 
 export interface T2kMcpRuntime {
@@ -1045,6 +1050,7 @@ function registerLifecycleReadTools(
   server: McpServer,
   lifecycle: PostgresReferenceLifecycle,
   logger: (message: string, error?: unknown) => void,
+  snapshotLimits: { maxRows: number; maxBytes: number },
 ) {
   server.registerTool(
     "get_active_policy",
@@ -1067,11 +1073,11 @@ function registerLifecycleReadTools(
     {
       title: "Get T2K lifecycle snapshot",
       description:
-        "Read the local reference lifecycle state, reward aggregates, and event-chain status.",
+        "Read a complete bounded local lifecycle snapshot. Oversized snapshots fail closed; use get_active_policy for a specific decision type.",
       outputSchema,
       annotations: readOnlyAnnotations,
     },
-    protectedTool(logger, () => lifecycle.snapshot()),
+    protectedTool(logger, () => lifecycle.snapshot(snapshotLimits)),
   );
 
   server.registerTool(
@@ -1509,6 +1515,14 @@ export async function createT2kMcpRuntime(
     throw new Error("autoMigrate requires a configured Postgres lifecycle.");
   }
 
+  const snapshotLimits = options.lifecycleSnapshotLimits ?? T2K_MCP_LIFECYCLE_SNAPSHOT_LIMITS;
+  if (!Number.isSafeInteger(snapshotLimits.maxRows) || snapshotLimits.maxRows < 1 ||
+      snapshotLimits.maxRows > T2K_MCP_LIFECYCLE_SNAPSHOT_LIMITS.maxRows ||
+      !Number.isSafeInteger(snapshotLimits.maxBytes) || snapshotLimits.maxBytes < 1 ||
+      snapshotLimits.maxBytes > T2K_MCP_LIFECYCLE_SNAPSHOT_LIMITS.maxBytes) {
+    throw new Error("Lifecycle snapshot limits may only tighten the documented MCP defaults.");
+  }
+  const frozenSnapshotLimits = {...snapshotLimits};
   const logger = options.logger ?? (() => undefined);
   const ownsLifecycle = Boolean(options.connectionString);
   const lifecycle =
@@ -1562,6 +1576,7 @@ export async function createT2kMcpRuntime(
     tools: [...tools],
     omittedHumanGovernanceOperations: [...T2K_MCP_HUMAN_GOVERNANCE_OPERATIONS],
     inputLimits: T2K_MCP_PUBLIC_INPUT_LIMITS,
+    ...(lifecycle ? { lifecycleSnapshotLimits:frozenSnapshotLimits } : {}),
   };
   const server = new McpServer({
     name: options.serverName ?? "t2k-mcp",
@@ -1595,13 +1610,13 @@ export async function createT2kMcpRuntime(
       {
         title: "T2K lifecycle snapshot",
         description:
-          "Current local reference lifecycle state and event-chain verification.",
+          "Complete bounded local reference state and event-chain verification; oversized snapshots return an error.",
         mimeType: "application/json",
       },
       async (uri) => {
         let body: unknown;
         try {
-          body = await lifecycle.snapshot();
+          body = await lifecycle.snapshot(frozenSnapshotLimits);
         } catch (error) {
           logger("T2K MCP lifecycle resource read failed.", error);
           body = { error: safeErrorMessage(error) };
@@ -1622,7 +1637,7 @@ export async function createT2kMcpRuntime(
   const restoreSetRequestHandler = installRawToolCallOwnKeyGuard(server);
   try {
     registerSemanticTools(server, logger);
-    if (lifecycle) registerLifecycleReadTools(server, lifecycle, logger);
+    if (lifecycle) registerLifecycleReadTools(server, lifecycle, logger, frozenSnapshotLimits);
     if (lifecycle && actor) {
       registerLifecycleMutationTools(server, lifecycle, actor, logger);
     }

@@ -1,0 +1,720 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://t2k.ai/schema/t2k-shadow-review.v1.json",
+  "title": "Experimental T2K offline shadow review",
+  "$defs": {
+    "locator": {
+      "type": "object",
+      "properties": {
+        "sourceRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "locator": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sourceRef",
+        "locator"
+      ],
+      "additionalProperties": false
+    },
+    "dimension": {
+      "type": "object",
+      "properties": {
+        "measureRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "enum": [
+            "maximize",
+            "minimize",
+            "target",
+            "range"
+          ]
+        },
+        "observedValue": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "baselineValue": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "weight": {
+          "type": "number"
+        },
+        "weightedScore": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "guardrail": {
+          "type": "boolean"
+        },
+        "guardrailViolated": {
+          "type": "boolean"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "explanation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "measureRef",
+        "direction",
+        "observedValue",
+        "baselineValue",
+        "score",
+        "weight",
+        "weightedScore",
+        "guardrail",
+        "guardrailViolated",
+        "complete",
+        "explanation"
+      ],
+      "additionalProperties": false
+    },
+    "reward": {
+      "type": "object",
+      "properties": {
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dimension"
+          }
+        },
+        "scalarReward": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "evaluationReward": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "lifecycleStatus": {
+          "enum": [
+            "complete",
+            "incomplete",
+            "guardrail_violation"
+          ]
+        }
+      },
+      "required": [
+        "dimensions",
+        "scalarReward",
+        "evaluationReward",
+        "lifecycleStatus"
+      ],
+      "additionalProperties": false
+    },
+    "estimate": {
+      "type": "object",
+      "properties": {
+        "estimatedReward": {
+          "type": "number"
+        },
+        "standardError": {
+          "type": "number"
+        },
+        "confidenceLower": {
+          "type": "number"
+        },
+        "confidenceUpper": {
+          "type": "number"
+        },
+        "matchingEpisodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "coverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "guardrailViolations": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "estimatedReward",
+        "standardError",
+        "confidenceLower",
+        "confidenceUpper",
+        "matchingEpisodes",
+        "coverage",
+        "guardrailViolations"
+      ],
+      "additionalProperties": false
+    },
+    "replay": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "enum": [
+            "inverse_propensity_score"
+          ]
+        },
+        "sampleSize": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minimumEpisodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minimumCoverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "statisticallyWeak": {
+          "type": "boolean"
+        },
+        "candidate": {
+          "$ref": "#/$defs/estimate"
+        },
+        "baseline": {
+          "$ref": "#/$defs/estimate"
+        },
+        "estimatedImprovement": {
+          "type": "number"
+        },
+        "improvementStandardError": {
+          "type": "number"
+        },
+        "improvementConfidenceLower": {
+          "type": "number"
+        },
+        "improvementConfidenceUpper": {
+          "type": "number"
+        },
+        "actionChanges": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "needs_review"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "episodeResults": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "episodeId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "loggedAction": {
+                "type": "string",
+                "minLength": 1
+              },
+              "candidateAction": {
+                "type": "string",
+                "minLength": 1
+              },
+              "baselineAction": {
+                "type": "string",
+                "minLength": 1
+              },
+              "scalarReward": {
+                "type": "number"
+              },
+              "behaviorProbability": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "guardrailViolation": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "episodeId",
+              "loggedAction",
+              "candidateAction",
+              "baselineAction",
+              "scalarReward",
+              "behaviorProbability",
+              "guardrailViolation"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "changedActionSupport": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "baselineAction": {
+                "type": "string",
+                "minLength": 1
+              },
+              "candidateAction": {
+                "type": "string",
+                "minLength": 1
+              },
+              "episodeCount": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "baselineMatchingEpisodes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "candidateMatchingEpisodes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "baselineCoverage": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "candidateCoverage": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "sufficient": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "baselineAction",
+              "candidateAction",
+              "episodeCount",
+              "baselineMatchingEpisodes",
+              "candidateMatchingEpisodes",
+              "baselineCoverage",
+              "candidateCoverage",
+              "sufficient"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "method",
+        "sampleSize",
+        "minimumEpisodes",
+        "minimumCoverage",
+        "statisticallyWeak",
+        "candidate",
+        "baseline",
+        "estimatedImprovement",
+        "improvementStandardError",
+        "improvementConfidenceLower",
+        "improvementConfidenceUpper",
+        "actionChanges",
+        "status",
+        "warnings",
+        "episodeResults",
+        "changedActionSupport"
+      ],
+      "additionalProperties": false
+    },
+    "row": {
+      "type": "object",
+      "properties": {
+        "episodeId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "behaviorVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidenceHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "loggedAction": {
+          "type": "string",
+          "minLength": 1
+        },
+        "candidateAction": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "baselineAction": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "candidateMatched": {
+          "type": "boolean"
+        },
+        "baselineMatched": {
+          "type": "boolean"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "state_unavailable",
+              "outcome_unavailable",
+              "abstained",
+              "behavior_support_missing",
+              "candidate_action_prohibited",
+              "baseline_action_prohibited",
+              "candidate_guardrail_violation",
+              "baseline_guardrail_violation"
+            ]
+          }
+        },
+        "reward": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/reward"
+            }
+          ]
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/locator"
+          }
+        }
+      },
+      "required": [
+        "episodeId",
+        "groupId",
+        "behaviorVersionId",
+        "evidenceHash",
+        "loggedAction",
+        "candidateAction",
+        "baselineAction",
+        "candidateMatched",
+        "baselineMatched",
+        "issues",
+        "reward",
+        "sources"
+      ],
+      "additionalProperties": false
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "sampleSize": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stateCoverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "outcomeCoverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "candidateMatchCoverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "baselineMatchCoverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "candidateAbstentions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "baselineAbstentions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/row"
+          }
+        },
+        "replay": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/replay"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "needs_review"
+          ]
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "sampleSize",
+        "stateCoverage",
+        "outcomeCoverage",
+        "candidateMatchCoverage",
+        "baselineMatchCoverage",
+        "candidateAbstentions",
+        "baselineAbstentions",
+        "rows",
+        "replay",
+        "status",
+        "notes"
+      ],
+      "additionalProperties": false
+    },
+    "freeze": {
+      "type": "object",
+      "properties": {
+        "freezeVersion": {
+          "enum": [
+            "t2k.shadow-freeze.v1"
+          ]
+        },
+        "graphKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ontologyHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "runtimeBuildHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "policyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "candidateVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "candidateHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "baselineVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rollbackVersionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rollbackHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "objectiveHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "criteriaHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "actionsHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "trainingHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "frozenAt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "training": {
+          "$ref": "#/$defs/summary"
+        },
+        "authorization": {
+          "enum": [
+            "not_authorized"
+          ]
+        },
+        "freezeHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "freezeVersion",
+        "graphKey",
+        "ontologyHash",
+        "runtimeBuildHash",
+        "policyKey",
+        "candidateVersionId",
+        "candidateHash",
+        "baselineVersionId",
+        "rollbackVersionId",
+        "rollbackHash",
+        "objectiveHash",
+        "criteriaHash",
+        "actionsHash",
+        "trainingHash",
+        "frozenAt",
+        "training",
+        "authorization",
+        "freezeHash"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "reportVersion": {
+      "enum": [
+        "t2k.shadow-review.v1"
+      ]
+    },
+    "method": {
+      "enum": [
+        "offline_logged_shadow_replay"
+      ]
+    },
+    "authorization": {
+      "enum": [
+        "not_authorized"
+      ]
+    },
+    "activation": {
+      "enum": [
+        "not_performed"
+      ]
+    },
+    "interpretation": {
+      "enum": [
+        "noncausal_replay_only"
+      ]
+    },
+    "freeze": {
+      "$ref": "#/$defs/freeze"
+    },
+    "evaluatedAt": {
+      "type": "string",
+      "minLength": 1
+    },
+    "holdoutHash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "holdout": {
+      "$ref": "#/$defs/summary"
+    },
+    "status": {
+      "enum": [
+        "eligible_for_review",
+        "failed",
+        "needs_review"
+      ]
+    },
+    "reportHash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  },
+  "required": [
+    "reportVersion",
+    "method",
+    "authorization",
+    "activation",
+    "interpretation",
+    "freeze",
+    "evaluatedAt",
+    "holdoutHash",
+    "holdout",
+    "status",
+    "reportHash"
+  ],
+  "additionalProperties": false
+}

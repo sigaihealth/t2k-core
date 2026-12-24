@@ -186,6 +186,17 @@ describe("fail-closed profile limits", () => {
     expect(() => deriveOwlLineage([...good, text("_:other", first, "a")])).not.toThrow();
   });
 
+  it("warns about unsupported OWL operators without inventing inferences", () => {
+    const input=[q(x,owl+"sameAs",y),q(y,a,z),q(a,type,owl+"FunctionalProperty")];
+    const report=deriveOwlLineage(input);
+    expect(report.profileWarnings).toEqual([
+      "Unsupported OWL declaration: "+owl+"FunctionalProperty",
+      "Unsupported OWL predicate: "+owl+"sameAs",
+    ]);
+    expect(fact(report,x,a,z)).toBeUndefined();
+    expect(verifyOwlLineage(input,report)).toBe(true);
+    expect(verifyOwlLineage(input,{...report,profileWarnings:[]})).toBe(false);
+  });
   it("rejects mixed graphs, malformed terms, unsafe option values and all budget overruns", () => {
     expect(() => deriveOwlLineage([q(x, a, y), { ...q(y, a, z), graph: node(a) }])).toThrow(/one graph/);
     expect(() => deriveOwlLineage([q(x, "_:predicate", z)])).toThrow(/IRI/);

@@ -92,6 +92,8 @@ jobs:
       - run: npm run check:postgres
         env:
           T2K_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/t2k_reference_test
+      - name: Verify exact published Core dependency
+        run: node scripts/verify-core-registry-dependency.mjs packages/create-t2k/package.json
       - name: Select verified release channel
         id: release-channel
         run: |

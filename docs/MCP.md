@@ -18,6 +18,15 @@ governed lifecycle, and enable mutation only for a host whose tool permissions
 and prompts you control. A database setting does not make semantic-only
 integration results persistent.
 
+Lifecycle snapshots are complete or rejected, not silently truncated. Both
+`get_lifecycle_snapshot` and `t2k://lifecycle/snapshot` use a consistent
+read-only snapshot with a 5,000 aggregate inspected-row and 4,000,000-byte
+budget (source rows plus serialized result checks). The capabilities resource
+advertises the limit, and embedding hosts may tighten it. On an oversized
+database, use `get_active_policy` for a specific decision type or a separately
+authorized application query against a dedicated scoped reference database.
+This is not a pagination or multi-tenant query interface.
+
 ## Install and Check
 
 ```bash

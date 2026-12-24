@@ -1,6 +1,6 @@
 {
   "name": "t2k-core-workspace",
-  "version": "0.10.0",
+  "version": "0.11.0-rc.2",
   "private": true,
   "description": "Open specification and reference developer runtime for governed T2K decision systems.",
   "engines": {
@@ -13,6 +13,7 @@
     "build": "npm run build --workspace @t2kai/core && npm run build --workspace @t2kai/mcp",
     "typecheck": "npm run typecheck --workspace @t2kai/core && npm run typecheck --workspace @t2kai/mcp",
     "test": "node --test scripts/release-channel.test.mjs && npm run test --workspaces --if-present",
+    "test:semantic-ci": "npm run build --workspace @t2kai/core && node --test scripts/semantic-ci.test.mjs",
     "conformance": "npm run build && node conformance/run.mjs",
     "example:harborlight": "npm run build && node examples/harborlight/run.mjs",
     "example:harborlight:reasoning": "npm run build --workspace @t2kai/core && node examples/harborlight-reasoning/run.mjs",
@@ -25,6 +26,9 @@
     "pack:create-t2k": "npm run pack:check --workspace create-t2k && npm run smoke:package --workspace create-t2k",
     "scrub": "node scripts/scrub-check.mjs",
     "check:postgres": "npm run test --workspace @t2kai/core && npm run test --workspace @t2kai/mcp && npm run example:harborlight:lifecycle && npm run example:scaffold",
-    "check": "npm run scrub && npm run typecheck && npm test && npm run conformance && npm run example:harborlight && npm run example:harborlight:reasoning && npm run example:public-benefits-profile && npm run example:integration-hub-demo && npm run example:scaffold && npm audit --omit=dev --audit-level=high && npm run pack:core && npm run pack:mcp && npm run pack:create-t2k"
+    "check": "npm run scrub && npm run typecheck && npm test && npm run conformance && node --test scripts/semantic-ci.test.mjs scripts/semantic-release.test.mjs && npm run example:harborlight && npm run example:harborlight:reasoning && node examples/harborlight-reasoning/first-answer.mjs && node examples/shadow-review/run.mjs && npm run example:public-benefits-profile && npm run example:integration-hub-demo && npm run example:scaffold && npm audit --omit=dev --audit-level=high && npm run pack:core && npm run pack:mcp && npm run pack:create-t2k",
+    "example:first-answer": "npm run build --workspace @t2kai/core && node examples/harborlight-reasoning/first-answer.mjs",
+    "example:shadow-review": "npm run build --workspace @t2kai/core && node examples/shadow-review/run.mjs",
+    "test:semantic-release": "npm run build --workspace @t2kai/core && node --test scripts/semantic-release.test.mjs"
   }
 }

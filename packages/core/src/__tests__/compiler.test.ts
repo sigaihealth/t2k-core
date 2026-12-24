@@ -217,6 +217,20 @@ describe("pack compiler", () => {
     expect(first.definitions.length).toBeGreaterThan(2);
   });
 
+  it("backtracks compatible dependency requirements to a single version", () => {
+    const core1=manifest({ontologyId:"core",ontologyVersion:"1.0.0"});
+    const core2=manifest({ontologyId:"core",ontologyVersion:"1.9.0"});
+    const alpha=manifest({ontologyId:"alpha",extends:[{ontologyId:"core",version:"^1.0.0",required:true}]});
+    const beta=manifest({ontologyId:"beta",extends:[{ontologyId:"core",version:"1.0.0",required:true}]});
+    const input={manifests:[core2,beta,alpha,core1],roots:[{ontologyId:"alpha",version:"*"},{ontologyId:"beta",version:"*"}]};
+    const result=compileOntologyPackSet(input);
+    expect(result.status).toBe("valid");
+    expect(result.packs.filter(p=>p.ontologyId==="core").map(p=>p.ontologyVersion)).toEqual(["1.0.0"]);
+    expect(compileOntologyPackSet({...input,roots:[...input.roots].reverse(),manifests:[...input.manifests].reverse()}).resolutionHash).toBe(result.resolutionHash);
+    const incompatible=compileOntologyPackSet({...input,roots:[...input.roots,{ontologyId:"core",version:"1.9.0"}]});
+    expect(incompatible.status).not.toBe("valid");
+    expect(incompatible.diagnostics).toContainEqual(expect.objectContaining({code:"incompatible_dependency_constraints"}));
+  });
   it("canonicalizes equivalent manifest and root ordering", () => {
     const alpha = manifest({ ontologyId: "alpha" });
     const beta = manifest({ ontologyId: "beta" });

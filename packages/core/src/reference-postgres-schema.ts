@@ -1,4 +1,4 @@
-export const REFERENCE_LIFECYCLE_SCHEMA_VERSION = 2;
+export const REFERENCE_LIFECYCLE_SCHEMA_VERSION = 3;
 
 export const REFERENCE_LIFECYCLE_SCHEMA_SQL = String.raw`
 CREATE SCHEMA IF NOT EXISTS t2k_reference;
@@ -158,6 +158,14 @@ CREATE TABLE IF NOT EXISTS t2k_reference.execution_receipts (
   received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS t2k_reference.execution_receipt_settlements (
+  receipt_id UUID PRIMARY KEY REFERENCES t2k_reference.execution_receipts(id),
+  outcome TEXT NOT NULL CHECK (outcome IN ('succeeded', 'failed')),
+  evidence JSONB NOT NULL,
+  rationale TEXT NOT NULL,
+  settled_by_actor_id TEXT NOT NULL,
+  settled_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 CREATE TABLE IF NOT EXISTS t2k_reference.episode_observations (
   id UUID PRIMARY KEY,
   decision_episode_id UUID NOT NULL REFERENCES t2k_reference.decision_episodes(id),
@@ -1017,6 +1025,18 @@ BEFORE TRUNCATE ON t2k_reference.execution_receipts
 FOR EACH STATEMENT
 EXECUTE FUNCTION t2k_reference.prevent_reconciliation_history_mutation();
 
+DROP TRIGGER IF EXISTS t2k_reference_execution_receipt_settlements_append_only
+  ON t2k_reference.execution_receipt_settlements;
+CREATE TRIGGER t2k_reference_execution_receipt_settlements_append_only
+BEFORE UPDATE OR DELETE ON t2k_reference.execution_receipt_settlements
+FOR EACH ROW EXECUTE FUNCTION t2k_reference.prevent_reconciliation_history_mutation();
+
+DROP TRIGGER IF EXISTS t2k_reference_execution_receipt_settlements_no_truncate
+  ON t2k_reference.execution_receipt_settlements;
+CREATE TRIGGER t2k_reference_execution_receipt_settlements_no_truncate
+BEFORE TRUNCATE ON t2k_reference.execution_receipt_settlements
+FOR EACH STATEMENT EXECUTE FUNCTION t2k_reference.prevent_reconciliation_history_mutation();
+
 DO $$
 DECLARE
   missing_constraints TEXT;
@@ -1082,7 +1102,7 @@ BEGIN
 
   IF missing_constraints IS NOT NULL THEN
     RAISE EXCEPTION
-      'reference schema v2 is missing required constraints: %',
+      'reference schema v3 is missing required constraints: %',
       missing_constraints;
   END IF;
 
@@ -1120,7 +1140,7 @@ BEGIN
 
   IF missing_indexes IS NOT NULL THEN
     RAISE EXCEPTION
-      'reference schema v2 is missing required indexes: %',
+      'reference schema v3 is missing required indexes: %',
       missing_indexes;
   END IF;
 
@@ -1149,7 +1169,11 @@ BEGIN
       ('execution_receipts',
        't2k_reference_execution_receipts_append_only'),
       ('execution_receipts',
-       't2k_reference_execution_receipts_no_truncate')
+       't2k_reference_execution_receipts_no_truncate'),
+      ('execution_receipt_settlements',
+       't2k_reference_execution_receipt_settlements_append_only'),
+      ('execution_receipt_settlements',
+       't2k_reference_execution_receipt_settlements_no_truncate')
   )
   SELECT STRING_AGG(
            required.relation_name || '.' || required.trigger_name,
@@ -1172,7 +1196,7 @@ BEGIN
 
   IF missing_triggers IS NOT NULL THEN
     RAISE EXCEPTION
-      'reference schema v2 is missing required triggers: %',
+      'reference schema v3 is missing required triggers: %',
       missing_triggers;
   END IF;
 END $$;

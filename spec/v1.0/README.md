@@ -162,7 +162,11 @@ transform as code.
 
 Each field mapping identifies a safe source path, target property,
 requiredness, fixed normalizations, a primitive value map, an authority domain,
-and a conflict policy. Normalization declarations are data, not executable
+and a conflict policy. A required source field MUST be present and non-null,
+and its transformations MUST NOT produce a null required canonical target.
+A rejected receipt MUST make this missingness explicit; false and zero are
+not missing values. Optional explicit null values MAY be preserved as unknown
+where the declared transformations permit them. Normalization declarations are data, not executable
 code. A consumer MUST NOT execute manifest text as a transform. Conflicting
 values SHOULD retain their individual provenance unless an accepted authority
 and review policy permits a governed resolution.
@@ -188,7 +192,11 @@ MUST fail closed on timezone-less or invalid decision timestamps. Present but
 blank timestamps and policy windows whose end does not follow their start are
 invalid. Event, observation, and idempotency control paths MUST select an
 explicit field below the payload root; they MUST NOT use `$` to hide nested
-schema drift.
+schema drift. Effective event and observation timestamps identify immutable
+source evidence. Delivery-attempt timestamps belong to separate caller audit
+metadata; they MUST NOT replace the effective source timestamps on exact
+redelivery. A changed payload or canonical-output hash under the same accepted
+idempotency key is conflicting reuse, not an exact replay.
 
 `authorityModel` declares who may establish or review meaning in a domain.
 Authority declarations do not grant application credentials or action

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { compareCanonicalStrings, semanticHash } from "../compiler.js";
+import type { JsonValue } from "../types.js";
 import type { OntologyPackSourceMapping } from "../manifest.js";
 import {
   canonicalSourceMappingHash,
@@ -113,6 +114,7 @@ const reconciliationAuthorityPolicy: CanonicalAuthorityPolicy = {
   policyVersion: "1.0.0",
   prioritiesByDomain: {
     claimant_identity: ["authority:master", "authority:secondary"],
+    eligibility: ["authority:claimant"],
   },
 };
 
@@ -561,6 +563,114 @@ describe("source integration", () => {
     });
   });
 
+  it("treats source event and observed time as immutable replay evidence, not delivery time", () => {
+    const first = executeSourceMapping({ mapping: sourceMapping, envelope: envelope() });
+    const acceptedIdempotencyRecords = [{
+      idempotencyKey: first.receipt.idempotencyKey,
+      sourcePayloadHash: first.receipt.sourcePayloadHash,
+      canonicalOutputHash: first.receipt.canonicalOutputHash,
+    }];
+    // The mapping selects original source observation from the payload. A
+    // changed non-selected transport envelope time adds no new evidence.
+    const transportRetry = executeSourceMapping({
+      mapping: sourceMapping,
+      envelope: envelope(sourcePayload, { observedTime: "2026-08-30T17:00:00.000Z" }),
+      acceptedIdempotencyRecords,
+    });
+    expect(transportRetry.receipt).toMatchObject({
+      status: "duplicate", observedTime: first.receipt.observedTime,
+      canonicalOutputHash: first.receipt.canonicalOutputHash,
+    });
+    for (const field of ["eventTime", "observedTime"] as const) {
+      const changed = executeSourceMapping({ mapping: sourceMapping,
+        envelope: envelope({ ...sourcePayload, [field]: "2026-08-30T17:00:00.000Z" }),
+        acceptedIdempotencyRecords });
+      expect(changed.receipt).toMatchObject({
+        status: "rejected", idempotencyKey: first.receipt.idempotencyKey,
+      });
+      expect(changed.receipt.issues).toContainEqual(expect.objectContaining({
+        code: "conflicting_idempotency_key_reuse", severity: "error",
+      }));
+    }
+    // If the mapping has no observed-time path, the envelope observation IS
+    // immutable canonical provenance, not a transport attempt timestamp.
+    const { observedTimePath: _ignored, ...envelopeTimeMapping } = sourceMapping;
+    const { observedTime: _payloadObserved, ...payload } = sourcePayload;
+    const envelopeFirst = executeSourceMapping({ mapping: envelopeTimeMapping, envelope: envelope(payload) });
+    const envelopeReplay = executeSourceMapping({ mapping: envelopeTimeMapping,
+      envelope: envelope(payload, { observedTime: "2026-08-30T17:00:00.000Z" }),
+      acceptedIdempotencyRecords: [{
+        idempotencyKey: envelopeFirst.receipt.idempotencyKey, sourcePayloadHash: envelopeFirst.receipt.sourcePayloadHash,
+        canonicalOutputHash: envelopeFirst.receipt.canonicalOutputHash,
+      }] });
+    expect(envelopeReplay.receipt.sourcePayloadHash).toBe(envelopeFirst.receipt.sourcePayloadHash);
+    expect(envelopeReplay.receipt.canonicalOutputHash).not.toBe(envelopeFirst.receipt.canonicalOutputHash);
+    expect(envelopeReplay.receipt.status).toBe("rejected");
+    const newObservation = executeSourceMapping({
+      mapping: sourceMapping, envelope: envelope({ ...sourcePayload, messageId: "message-002", observedTime: "2026-08-30T17:00:00.000Z" },
+        { sourceRecordKey: "message-002", sourceLocator: "claimant-api/messages/message-002" }),
+      acceptedIdempotencyRecords,
+    });
+    expect(newObservation.receipt.status).toBe("mapped");
+    expect(newObservation.receipt.idempotencyKey).not.toBe(first.receipt.idempotencyKey);
+  });
+
+  it("rejects explicit null required fields while preserving predicates with false or zero values", () => {
+    for (const field of ["fullName", "caseStatus", "externalId"] as const) {
+      const result = executeSourceMapping({ mapping: sourceMapping, envelope: envelope({ ...sourcePayload, [field]: null }) });
+      expect(result.receipt).toMatchObject({ status: "rejected", humanReviewRequired: true });
+      expect(result.receipt.issues).toContainEqual(expect.objectContaining({
+        code: "missing_required_source_field", sourcePath: "$."+field, severity: "error",
+      }));
+      expect(result.canonicalRecord.fields.some(item => item.provenance.sourcePath === "$."+field)).toBe(false);
+    }
+    const exerciseField = (value: JsonValue) => executeSourceMapping({
+      mapping: sourceMapping, envelope: envelope({ ...sourcePayload, caseStatus: value }),
+    });
+    for (const value of [false, 0]) {
+      const result = exerciseField(value);
+      expect(result.receipt.status).toBe("mapped");
+      expect(result.canonicalRecord.fields.find(field => field.provenance.sourcePath === "$.caseStatus")?.value).toBe(value);
+    }
+    const optionalMapping = { ...sourceMapping, fieldMappings: sourceMapping.fieldMappings!.map(field =>
+      field.sourcePath === "$.caseStatus" ? { ...field, required: false } : field) };
+    const optional = executeSourceMapping({ mapping: optionalMapping, envelope: envelope({ ...sourcePayload, caseStatus: null }) });
+    expect(optional.receipt.status).toBe("mapped");
+    expect(optional.canonicalRecord.fields.find(field => field.provenance.sourcePath === "$.caseStatus")?.value).toBeNull();
+    const mappedToNull = executeSourceMapping({ mapping: { ...sourceMapping,
+      fieldMappings: sourceMapping.fieldMappings!.map(field => field.sourcePath === "$.caseStatus"
+        ? { ...field, valueMap: { ALLEGED: null } } : field) }, envelope: envelope() });
+    expect(mappedToNull.receipt).toMatchObject({ status: "rejected", humanReviewRequired: true });
+    expect(mappedToNull.receipt.issues).toContainEqual(expect.objectContaining({
+      code: "null_required_canonical_field", sourcePath: "$.caseStatus", severity: "error",
+    }));
+    expect(mappedToNull.canonicalRecord.fields.some(field => field.provenance.sourcePath === "$.caseStatus")).toBe(false);
+  });
+
+  it("rejects a normalized-ambiguous prefix locator and unsafe number identities, and reports bounded inputs", () => {
+    const mapping={...sourceMapping,sourceLocator:"claimant-api/messages",sourceLocatorMatch:"prefix" as const};
+    for(const locator of ["claimant-api/messages/../outside","claimant-api/messages/%2e%2e/outside","claimant-api/messages/%252e%252e","claimant-api/messages/..\\outside"]) {
+      const r=executeSourceMapping({mapping,envelope:envelope(sourcePayload,{sourceLocator:locator})});
+      expect(r.receipt.status).toBe("rejected");
+      expect(r.receipt.issues).toContainEqual(expect.objectContaining({code:"source_locator_mismatch"}));
+    }
+    const badIdentity=executeSourceMapping({mapping:sourceMapping,envelope:envelope({...sourcePayload,externalId:Number.MAX_SAFE_INTEGER+1})});
+    expect(badIdentity.receipt.status).toBe("rejected");
+    const badKey=executeSourceMapping({mapping:sourceMapping,envelope:envelope({...sourcePayload,messageId:Number.MAX_SAFE_INTEGER+1})});
+    expect(badKey.receipt.status).toBe("rejected");
+    let nested:JsonValue = true; for(let i=0;i<70;i++) nested={child:nested};
+    const bounded=executeSourceMapping({mapping:sourceMapping,envelope:envelope({...sourcePayload,fullName:nested})});
+    expect(bounded.receipt.status).toBe("rejected");
+  });
+  it("reports punctuation-bearing keys as drift unless an explicitly mapped parent covers them", () => {
+    const payload={...sourcePayload,profile:{"given.name":"Ada","display name":"Ada"}};
+    const drift=executeSourceMapping({mapping:{...sourceMapping,driftPolicy:"reject"},envelope:envelope(payload)});
+    expect(drift.receipt.status).toBe("rejected");
+    const mapped=executeSourceMapping({mapping:{...sourceMapping,driftPolicy:"reject",fieldMappings:[
+      ...sourceMapping.fieldMappings!,{sourcePath:"$.profile",targetProperty:"profile",required:true,normalizations:[],valueMap:{},
+        authorityDomain:"profile",conflictPolicy:"preserve_all"}]},envelope:envelope(payload)});
+    expect(mapped.receipt.status).toBe("mapped");
+  });
   it("rejects changed content that reuses an accepted idempotency key", () => {
     const first = executeSourceMapping({
       mapping: sourceMapping,
@@ -1405,6 +1515,19 @@ describe("canonical record reconciliation", () => {
     expect(proposal.fields.every((f) => f.selectedValue === null)).toBe(true);
   });
 
+  it("requires ranked authority even for one value and does not let an explicit null win", () => {
+    const unranked = reconciliationResult({recordKey:"unranked-single",authorityRef:"authority:unknown",displayName:"Ada",conflictPolicy:"prefer_authority"});
+    const one = reconcileCanonicalRecords({results:[unranked],authorityPolicy:reconciliationAuthorityPolicy});
+    expect(one.status).toBe("needs_review");
+    expect(field(one).selectedValueHash).toBeNull();
+    const mapping={...sourceMapping,fieldMappings:sourceMapping.fieldMappings!.map(f=> f.sourcePath==="$.fullName"?{...f,required:false,conflictPolicy:"prefer_authority" as const}:f)};
+    const unknown=executeSourceMapping({mapping,envelope:envelope({...sourcePayload,messageId:"null-observation",fullName:null},{sourceRecordKey:"null-observation",authorityRef:"authority:master"})});
+    const known=executeSourceMapping({mapping,envelope:envelope({...sourcePayload,messageId:"known-observation",fullName:"Ada"},{sourceRecordKey:"known-observation",authorityRef:"authority:secondary"})});
+    const proposal=reconcileCanonicalRecords({results:[unknown,known],authorityPolicy:reconciliationAuthorityPolicy});
+    expect(proposal.status).toBe("needs_review");
+    expect(field(proposal).selectedValueHash).toBeNull();
+    expect(field(proposal).candidates.map(c=>c.value)).toContain(null);
+  });
   it("preserves distinct compiled dotted ids whose last segments coincide", () => {
     const mapping = structuredClone(sourceMapping);
     mapping.fieldMappings![0].targetProperty = "benefits:person.address.name";
@@ -2679,6 +2802,18 @@ describe("entity resolution", () => {
     expect(resolveEntityCandidates({ ...combined, ambiguityMargin: 0.100001 }).status).toBe("needs_review");
   });
 
+  it("compares decimal match and ambiguity thresholds without rounding a near miss upward", () => {
+    const input={sourceEntityKey:"case",identifiers:{a:"A",b:"B"},rules:[{identifier:"a",weight:9},{identifier:"b",weight:1}],
+      candidates:[{entityKey:"best",identifiers:{a:"A",b:"B"}},{entityKey:"runner",identifiers:{a:"A"}}]};
+    expect(resolveEntityCandidates({...input,ambiguityMargin:0.1}).status).toBe("matched");
+    expect(resolveEntityCandidates({...input,ambiguityMargin:0.10000000000000002}).status).toBe("needs_review");
+    // Exact decimal ratio is slightly below 0.1; the old 15-digit
+    // subtraction rounding turned it into an apparent equality.
+    const nearMiss={...input,rules:[{identifier:"a",weight:9.000000000000002},{identifier:"b",weight:0.9999999999999999}]};
+    expect(resolveEntityCandidates({...nearMiss,ambiguityMargin:0.1}).status).toBe("needs_review");
+    const bad={...input,identifiers:{a:Number.MAX_SAFE_INTEGER+1,b:"B"},candidates:[{entityKey:"best",identifiers:{a:Number.MAX_SAFE_INTEGER+1,b:"B"}}]};
+    expect(resolveEntityCandidates(bad).status).not.toBe("matched");
+  });
   const rules = [
     {
       identifier: "beneficiary_id",

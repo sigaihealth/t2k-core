@@ -29,7 +29,15 @@ subpaths are server-side modules.
 
 Source mapping, canonical reconciliation, entity resolution, purpose-access,
 and persisted reconciliation-review APIs remain available in this
-`@t2kai/core@0.10.0` stable release.
+`@t2kai/core@0.11.0-rc.2` local release candidate (not published). The
+current stable package is 0.10.0.
+
+Candidate additions: `@t2kai/core/answer`, `@t2kai/core/composite-answer` and
+`@t2kai/core/shadow-review` provide bounded, read-only receipt replay and
+offline candidate review. They neither authenticate source claims nor authorize
+a decision or activate a policy. See the repository candidate release notes.
+
+Dependency resolution chooses one version per ontology namespace and deterministically backtracks across compatible required ranges, up to 20,000 search states and depth 256; an exhausted search fails closed.
 
 ## OWL lineage and replay
 
@@ -57,7 +65,13 @@ removing one assertion. Store reports with the source snapshot and the
 same access restrictions. Replay depends on the original blank node
 labels. The bounded profile supports named hierarchies, domain and
 range, inverse, symmetric and transitive properties, and chains of two
-through eight properties.
+through eight properties. A chain longer than eight fails closed by design.
+Unsupported OWL predicates/declarations and anonymous schema expressions appear
+in optional replay-bound `profileWarnings`; their asserted triples are retained,
+but these constructs do not produce inferences. A verified report is not a full
+OWL reasoner, and absence of a derived fact is not a negation. Reports from the
+previous format with unsupported schema constructs must be regenerated against
+the original asserted graph before replay verification.
 
 ## OWL proof queries
 
@@ -376,8 +390,10 @@ duplicate from the reviewed mapping before relying on this distinction.
 Conflicting `preserve_all` values remain as candidates with
 no invented winner. `require_review` conflicts remain unresolved.
 `prefer_authority` selects a value only when one candidate is backed by the
-unique highest-ranked `authorityRef` in the declared authority domain; missing
-or tied rankings route to review. Mixed conflict policies, object or identity
+unique highest-ranked `authorityRef` in the declared authority domain, including
+a single candidate; missing or tied rankings route to review. Explicit null
+is unknown rather than a selected known value; a highest-ranked null retains
+all evidence and requires review, not selection of a lower-ranked value. Mixed conflict policies, object or identity
 mismatches, and integrity failures reject the proposal.
 
 The authority policy and result are hash-addressed for deterministic
@@ -391,7 +407,9 @@ remain present for downstream disposition.
 
 These public object APIs snapshot JSON-compatible own data once before they
 validate, decide, or hash. Inherited properties are ignored, and own accessors,
-cycles, sparse arrays, or non-JSON values fail closed. Pass parsed JSON or
+cycles, sparse arrays, or non-JSON values fail closed. Input snapshots are
+bounded to 64 nested levels, 200,000 JSON nodes and 16,777,216 aggregate
+text characters (keys plus values). Pass parsed JSON or
 ordinary data records rather than behavior-bearing objects.
 
 `resolveEntityCandidates` separately produces a reversible entity-link
@@ -436,8 +454,10 @@ blank entity key prohibits automatic matching.
 The resolver validates the effective pair after applying defaults of 0.9
 for automatic matching and 0.5 for review. A higher review threshold than
 the automatic threshold prevents automatic matching. The lead over a runner-up
-must be positive and at least the ambiguity margin after rounding the difference
-to 15 significant digits.
+must be positive and at least the ambiguity margin; gates compare exact
+ratios using the canonical decimal spelling of the supplied JSON weights and
+thresholds. Scores displayed as Numbers are approximate. Numeric identities
+that are unsafe integers are rejected; use strings for exact identifiers.
 
 ## Evaluate Purpose-Limited Access
 
@@ -534,7 +554,10 @@ Replay reports action coverage, paired confidence bounds, low-sample warnings,
 and guardrail violations. It rejects blank episode IDs and both duplicate and
 conflicting reuse of an episode ID, so repeated evidence cannot inflate sample
 size or confidence. It does not invent outcomes for actions missing from the
-log.
+log. For standalone and MCP replay, each evaluation gate is at least as
+strict as both baseline and challenger, with a warning naming effective gates
+when the candidate attempted to weaken them. Persisted review additionally
+requires independently authenticated and held-out evidence.
 
 `evaluateReferenceReward` rejects conflicting observations tied for the latest
 timestamp and mixed-type `sum`, `average`, `minimum`, or `maximum`
@@ -546,7 +569,11 @@ or control reference declared by the reward contract. The default remains
 ## Persist the Governed Lifecycle
 
 The `@t2kai/core/postgres` subpath owns the `t2k_reference` schema in a database
-you provide. `migrate()` is additive and does not delete prior runs.
+you provide. `migrate()` is additive and does not delete prior runs. Direct
+application `snapshot()` remains complete and unbounded by default; callers can
+supply `{ maxRows, maxBytes }` to fail closed on oversized evidence. This is
+not pagination or tenant filtering. MCP always uses a bounded whole snapshot,
+and oversized requests return an error rather than a misleading partial state.
 
 ```ts
 import { PostgresReferenceLifecycle } from "@t2kai/core/postgres";
@@ -721,10 +748,28 @@ utilities preserve or evaluate those assertions but do not verify them against
 an external identity provider, source system, policy decision point, or records
 authority.
 
-The database trigger prevents ordinary updates and deletes to lifecycle events,
-and the hash chain detects mutation. A database owner can still alter or drop
-the schema, so systems requiring independent non-repudiation must export or
-anchor event heads outside the database.
+Policy/context creation takes a local JSON snapshot before waiting for
+persistence. Frozen version and context hashes bind that normalized content;
+the reference lifecycle recomputes those bindings before policy acceptance,
+deployment and relevant decision execution transitions. `verifyFrozenArtifacts()`
+reports the IDs of versions and contexts whose persisted hashes or bindings no
+longer agree, from a consistent read-only snapshot. An older context created
+with surrounding question whitespace may have hashed the untrimmed value while
+persisting the trimmed value. Quarantine mismatched records for review; create a
+new reviewed context rather than rewriting its historical hash.
+
+The database triggers prevent ordinary updates, deletes and truncation to
+lifecycle events. `verifyEventChain()` recomputes the hash chain from genesis;
+it verifies retained event contents and linkage, not completeness against an
+external history or all database records. Save a previously verified
+`{ eventCount, headHash }` in independent trusted storage and pass that value to
+`verifyEventChain(anchor)` to require its exact prefix, allowing valid newer
+appends. A missing/mismatched anchor fails verification. An unanchored chain
+cannot establish whether a valid suffix was lost. These are integrity checks
+under the trusted application/database boundary, not digital signatures or
+proof of actor authentication. A database owner or arbitrary writer able to
+rewrite content and hashes or alter the schema is outside that boundary;
+independent non-repudiation requires external anchoring and access controls.
 
 See the complete runnable flow in
 [`examples/harborlight/lifecycle.mjs`](../../examples/harborlight/lifecycle.mjs).
@@ -744,6 +789,11 @@ const t2k = new T2kClient({
 
 const graphs = await t2k.listKnowledgeGraphs();
 ```
+
+The client has a default 30-second end-to-end request deadline (configure
+`timeoutMs` up to five minutes) and never follows redirects; configure the
+intended API endpoint directly. A timed-out mutation may have completed on
+the server, so its outcome must be checked rather than blindly retried.
 
 The hosted service is not a runtime dependency for local validation,
 compilation, policy execution, replay, reward computation, or lifecycle

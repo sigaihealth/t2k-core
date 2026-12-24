@@ -146,6 +146,13 @@ async function copyTemplate(sourceDirectory, targetDirectory, replacements) {
   }
 }
 
+export function npmInstallInvocation(platform) {
+  // .cmd files need cmd.exe on Windows. The shell command is fixed, not
+  // built from a project name/path or user-supplied arguments.
+  return platform === "win32"
+    ? { command: "cmd.exe", args: ["/d", "/s", "/c", "npm.cmd install"] }
+    : { command: "npm", args: ["install"] };
+}
 function run(command, argumentsList, options) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, argumentsList, {
@@ -197,7 +204,8 @@ export async function scaffoldProject({
 
   if (install) {
     stdout.write("Installing dependencies...\n");
-    await run(process.platform === "win32" ? "npm.cmd" : "npm", ["install"], {
+    const invocation = npmInstallInvocation(process.platform);
+    await run(invocation.command, invocation.args, {
       cwd: targetPath,
       stdio: "inherit",
     });

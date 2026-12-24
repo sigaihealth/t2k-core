@@ -60,7 +60,7 @@ to an MCP host with the safe database-free mode:
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.5.0"]
+      "args": ["-y", "@t2kai/mcp@0.6.0-rc.1"]
     }
   }
 }
@@ -85,5 +85,7 @@ replay instead of rewriting history.
 
 The quickstart uses local files, local PostgreSQL, and `@t2kai/core`; it does not
 send data to a hosted service. Set `T2K_DATABASE_URL` to use another Postgres
-database. Use a dedicated database because the runtime owns the
+database. The generated lifecycle never inherits generic `DATABASE_URL` or
+`T2K_TEST_DATABASE_URL`; without an explicit `T2K_DATABASE_URL` it uses the
+included loopback PostgreSQL service on port 55432. Use a dedicated database because the runtime owns the
 `t2k_reference` schema.

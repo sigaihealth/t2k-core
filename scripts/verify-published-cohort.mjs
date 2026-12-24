@@ -1,0 +1,109 @@
+#!/usr/bin/env node
+// Independent public-registry verification. No publish, tag, override, or local pack.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+
+const args = process.argv.slice(2);
+const target = Object.create(null);
+for (let i=0; i<args.length; i+=2) {
+  if (!/^--(?:core|core-commit|mcp|mcp-commit|scaffold|scaffold-commit|channel)$/.test(args[i]) ||
+      !args[i+1] || Object.hasOwn(target,args[i].slice(2))) throw new Error("Invalid or repeated option.");
+  target[args[i].slice(2)] = args[i+1];
+}
+const releaseVersion = /^\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$/;
+const sha = /^[a-f0-9]{40}$/;
+assert.ok(["next","latest"].includes(target.channel), "Specify --channel next or latest.");
+const packages = [
+  { key:"core", name:"@t2kai/core", latestBefore:"0.10.0" },
+  { key:"mcp", name:"@t2kai/mcp", latestBefore:"0.5.0" },
+  { key:"scaffold", name:"create-t2k", latestBefore:"0.6.0" }
+].filter(p => target[p.key]);
+assert.equal(packages[0]?.key,"core","Core must be verified first.");
+for (const p of packages) {
+  p.version=target[p.key]; p.commit=target[p.key+"-commit"];
+  assert.match(p.version,releaseVersion);
+  assert.match(p.commit,sha);
+  assert.equal(p.version.includes("-rc."),target.channel==="next","Do not mix stable and prerelease artifacts.");
+}
+for (const p of ["mcp","scaffold"]) assert.ok(!target[p+"-commit"] || target[p], "Commit supplied without package version.");
+const temp=fs.mkdtempSync(path.join(os.tmpdir(),"t2k-registry-cohort-"));
+const config=path.join(temp,"npmrc"), globalConfig=path.join(temp,"global-npmrc");
+fs.writeFileSync(config,"");fs.writeFileSync(globalConfig,"");
+const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^(?:npm_config_|npm_token$|node_auth_token$|node_options$)/i.test(key)));
+Object.assign(env,{npm_config_userconfig:config,npm_config_globalconfig:globalConfig,npm_config_registry:"https://registry.npmjs.org/",npm_config_cache:path.join(temp,"cache")});
+const npm=(argv,cwd=temp)=>execFileSync("npm",argv,{cwd,env,encoding:"utf8",maxBuffer:24*1024*1024,timeout:180_000});
+const node=(argv,cwd=temp)=>execFileSync(process.execPath,argv,{cwd,env,encoding:"utf8",maxBuffer:24*1024*1024,timeout:180_000});
+const read=(file)=>JSON.parse(fs.readFileSync(file,"utf8"));
+const print=(name,object)=>console.log(JSON.stringify({check:name,...object}));
+try {
+  // Read exact public metadata, require immutable release commit and provenance.
+  for(const p of packages) {
+    const metadata=JSON.parse(npm(["view",p.name+"@"+p.version,"--json"]));
+    const tags=JSON.parse(npm(["view",p.name,"dist-tags","--json"]));
+    assert.equal(metadata.version,p.version);
+    assert.equal(metadata.gitHead,p.commit,"Published package is not from expected commit.");
+    assert.match(metadata.dist?.integrity??"",/^sha512-/);
+    assert.equal(metadata.dist?.attestations?.provenance?.predicateType,"https://slsa.dev/provenance/v1");
+    assert.equal(new URL(metadata.dist.attestations.url).origin,"https://registry.npmjs.org");
+    assert.equal(tags[target.channel],p.version,"Expected package channel does not point to the exact version.");
+    if(target.channel==="next") assert.equal(tags.latest,p.latestBefore,"Prerelease unexpectedly changed stable latest.");
+    if(p.key==="mcp") assert.equal(metadata.dependencies?.["@t2kai/core"],target.core,"MCP registry dependency is not exact Core candidate.");
+    print("registry",{package:p.name,version:p.version,gitHead:p.commit,integrity:metadata.dist.integrity,provenance:metadata.dist.attestations.url,tags});
+  }
+  const install=path.join(temp,"installation");fs.mkdirSync(install);
+  fs.writeFileSync(path.join(install,"package.json"),JSON.stringify({name:"t2k-registry-cohort",version:"1.0.0",private:true}));
+  npm(["install",...packages.map(p=>p.name+"@"+p.version),"--save-exact","--ignore-scripts","--no-audit","--no-fund"],install);
+  const locked=read(path.join(install,"package-lock.json"));
+  const req=createRequire(path.join(install,"package.json"));
+  for(const p of packages) {
+    const local=path.join(install,"node_modules",p.name,"package.json");
+    assert.equal(read(local).version,p.version);
+    const lockedEntry=locked.packages["node_modules/"+p.name];
+    const integrity=JSON.parse(npm(["view",p.name+"@"+p.version,"dist.integrity","--json"]));
+    assert.equal(lockedEntry.version,p.version);assert.equal(lockedEntry.integrity,integrity);
+  }
+  const nestedCore=Object.entries(locked.packages).filter(([name])=>/(?:^|\/)node_modules\/@t2kai\/core$/.test(name));
+  assert.ok(nestedCore.length>0);for(const [,entry] of nestedCore) assert.equal(entry.version,target.core);
+  if(target.mcp) {
+    const fromMcp=createRequire(req.resolve("@t2kai/mcp/package.json"));
+    assert.equal(read(fromMcp.resolve("@t2kai/core/package.json")).version,target.core);
+    assert.equal(read(req.resolve("@t2kai/mcp/package.json")).dependencies["@t2kai/core"],target.core);
+  }
+  // npm verifies registry signatures and available provenance attestations from
+  // the actual locked clean install. Do not continue on verification failure.
+  print("signature-audit",{output:npm(["audit","signatures"],install).trim()});
+  const coreSmoke=path.join(install,"core-smoke.mjs");
+  fs.writeFileSync(coreSmoke,`import assert from "node:assert/strict"; import {evaluateReferencePolicy} from "@t2kai/core"; assert.equal(evaluateReferencePolicy({referencePolicy:{rules:[],defaultAction:"hold",evaluation:{minimumEpisodes:20}}},{}),"hold");`);
+  node([coreSmoke],install);
+  if(target.mcp) {
+    const mcpSmoke=path.join(install,"mcp-smoke.mjs"), mcpManifest=read(req.resolve("@t2kai/mcp/package.json"));
+    const mcpBin=path.join(path.dirname(req.resolve("@t2kai/mcp/package.json")),mcpManifest.bin["t2k-mcp"]);
+    fs.writeFileSync(mcpSmoke,`import assert from "node:assert/strict"; import {Client} from "@modelcontextprotocol/sdk/client/index.js"; import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js"; const c=new Client({name:"cohort-verifier",version:"1"}); const t=new StdioClientTransport({command:process.execPath,args:[process.argv[2]],env:{PATH:process.env.PATH??""},stderr:"pipe"}); try {await c.connect(t);const names=(await c.listTools()).tools.map(x=>x.name);assert.ok(names.includes("evaluate_reference_policy"));assert.ok(!names.includes("authorize_recommendation"));const result=await c.callTool({name:"evaluate_reference_policy",arguments:{specification:{referencePolicy:{rules:[],defaultAction:"hold",evaluation:{minimumEpisodes:20}}},state:{}}});assert.equal(result.structuredContent.result,"hold");} finally {await c.close();}`);
+    node([mcpSmoke,mcpBin],install);
+    print("mcp-clean-stdio",{version:target.mcp,core:target.core,readOnly:true});
+  }
+  if(target.scaffold) {
+    const scaffoldRoot=path.join(install,"node_modules","create-t2k");
+    const scaffoldBin=path.join(scaffoldRoot,read(path.join(scaffoldRoot,"package.json")).bin["create-t2k"]);
+    for(const profile of ["decision-loop","integration-hub"]) {
+      const generated=path.join(temp,profile);
+      node([scaffoldBin,generated,"--profile",profile,"--no-install"],temp);
+      const manifest=read(path.join(generated,"package.json"));
+      assert.equal(manifest.dependencies["@t2kai/core"],target.core);
+      npm(["install","--ignore-scripts","--no-audit","--no-fund"],generated);
+      const lock=read(path.join(generated,"package-lock.json"));
+      assert.equal(lock.packages["node_modules/@t2kai/core"].version,target.core);
+      assert.equal(read(path.join(generated,"node_modules","@t2kai","core","package.json")).version,target.core);
+      print("scaffold-signature-audit",{profile,output:npm(["audit","signatures"],generated).trim()});
+      npm(["run","check"],generated);
+      print("scaffold-clean-profile",{profile,version:target.scaffold,core:target.core});
+    }
+  }
+  print("cohort-verified",{channel:target.channel,core:target.core,mcp:target.mcp,scaffold:target.scaffold});
+} finally {
+  fs.rmSync(temp,{recursive:true,force:true});
+}

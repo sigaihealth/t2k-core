@@ -27,6 +27,8 @@ export interface OwlLineage {
   /** Sorted, unique JSON [scope, subject, predicate, object] keys. */
   graph: string[];
   facts: OwlLineageFact[];
+  /** Unsupported schema/operator evidence is retained as asserted data, not inferred. */
+  profileWarnings?: string[];
 }
 export interface OwlLineageOptions {
   maxFacts?: number;
@@ -293,7 +295,18 @@ export function deriveOwlLineage(quads: Iterable<OwlProofQuad>, options: OwlLine
     next.forEach(record);
     active = next;
   }
-  return { version: 1, graph, facts: sorted(all).map(e => e.fact) };
+  const warnings = new Set<string>();
+  const supportedOwlPredicates = new Set([inverse,chain,owl+"versionInfo",owl+"priorVersion",owl+"backwardCompatibleWith",owl+"incompatibleWith",owl+"deprecated"]);
+  const supportedOwlTypes = new Set(["Class","Ontology","ObjectProperty","DatatypeProperty","AnnotationProperty","NamedIndividual","TransitiveProperty","SymmetricProperty"].map(name => owl+name));
+  for (const {s,p,o} of input.values()) {
+    if (p.startsWith(owl) && !supportedOwlPredicates.has(p)) warnings.add("Unsupported OWL predicate: "+p);
+    if (p === type && o.startsWith(owl) && !supportedOwlTypes.has(o)) warnings.add("Unsupported OWL declaration: "+o);
+    if ([rdfs+"subClassOf", rdfs+"subPropertyOf", rdfs+"domain", rdfs+"range"].includes(p) && (!named(s) || !named(o))) {
+      warnings.add("Unsupported anonymous schema expression: "+p);
+    }
+  }
+  return { version: 1, graph, facts: sorted(all).map(e => e.fact),
+    ...(warnings.size ? { profileWarnings:[...warnings].sort() } : {}) };
 }
 
 // Compare the complete JSON data shape. No candidate serialization or toJSON invocation.

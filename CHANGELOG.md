@@ -4,6 +4,45 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
+## [0.11.0-rc.2] — release candidate
+
+### Coordinated dependent candidates
+
+- MCP 0.6.0-rc.1 and create-t2k 0.7.0-rc.1 pin exactly Core 0.11.0-rc.2.
+  This includes the audited replay gates, bounded lifecycle snapshot surfaces,
+  SDK reliability, isolated scaffold database selection and updated reasoning
+  contracts. Publish only to `next` after the exact Core candidate is verified;
+  existing stable registry artifacts and their Core 0.8.0 pins remain unchanged.
+- Independent published-cohort verification checks exact package versions,
+  expected commits, integrity, provenance/signatures and clean dependency
+  resolution without overriding installed Core versions.
+
+
+### Added
+- Portable, selected-evidence answer and inference-gated typed aggregate receipts,
+  offline governed shadow review, First Answer example, semantic CI and reviewed
+  semantic release preflight. The ontology-pack v1 contract is unchanged.
+
+### Hardened
+- Required source mappings reject null; delivery identity and frozen policy/context
+  bindings are checked. Preserve evidence and independently retained audit anchors.
+- Replay verifies paired changed-action support, baseline gates, non-finite input
+  rejection, minimum sample floor, and current bound evidence before promotion.
+- Reference lifecycle schema v3 appends independent receipt settlements;
+  strengthens internal-only authorization, rolled-back context use, deployment,
+  actor separation, UUID handling, UTC evidence and ledger writer consistency.
+- Exact decimal ambiguity, source/compiler/client validation, MCP bounded
+  snapshots and upstream dependencies, SDK transport and generated project
+  defaults hardened.
+
+### Compatibility
+- Schema v3 requires migration and coordinated lifecycle writers; existing
+  receipt bytes and ontology-pack v1 remain unchanged. New receipt formats are
+  opt-in, separately versioned. Historical application proof bindings must
+  not be rewritten. See [candidate migration and release gates](docs/releases/0.11.0-rc.2.md).
+- MCP/scaffold source pins follow candidate for local integration verification;
+  separately versioned releases will follow only after Core's registry acceptance.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added
