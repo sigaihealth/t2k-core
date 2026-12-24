@@ -51,12 +51,12 @@ network, private packs, and customer data are separate products.
 
 The verified stable cohort is Core **0.11.0**, MCP **0.6.0**, and
 create-t2k **0.7.0**. This source checkout stages the next coordinated
-candidate, Core **0.12.0-rc.1**, MCP **0.7.0-rc.1**, and create-t2k
-**0.8.0-rc.1**, with exact Core candidate pins in both dependent packages and
+candidate, Core **0.12.0-rc.2**, MCP **0.7.0-rc.2**, and create-t2k
+**0.8.0-rc.2**, with exact Core candidate pins in both dependent packages and
 both scaffold profiles. The candidate is not yet published or accepted by
 Studio. Reference replay v2 is additive, non-authorizing and requires a
 complete reviewed baseline contract; v1 receipt semantics are unchanged.
-See the [candidate notes](docs/releases/0.12.0-rc.1.md) and
+See the [candidate notes](docs/releases/0.12.0-rc.2.md) and
 [stable release notes](docs/releases/0.11.0.md).
 
 ### Core 0.10 stable release

@@ -4,7 +4,7 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
-## [Unreleased]
+## [0.12.0-rc.2] — candidate preparation (unpublished)
 
 - Report a dependency or root version range in a form that the compiler does
   not read, such as `^1`, `1.x` or `>= 1.0.0`, as `unsupported_version_range`.
@@ -14,7 +14,7 @@ rules in the versioned specification.
   derivation. Runs of up to 66 transitive links fit the limits, up from 21.
   Reports are unchanged, and graphs that fit `maxSteps` before still do.
 
-## [0.12.0-rc.1] — candidate preparation (unpublished)
+## [0.12.0-rc.1] — published candidate
 
 - Add bounded, versioned strict reference replay and exact hash-bound receipt
   verification; baseline-owned four-gate policy, explicit eligibility versus
