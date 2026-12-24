@@ -2717,6 +2717,9 @@ describePostgres("Postgres reference lifecycle", () => {
     await expect(promote()).rejects.toThrow(/bound replay evidence/);
     const fresh = await evaluate("bound-pass");
     expect(fresh.metrics.evidenceHash).toMatch(/^[0-9a-f]{64}$/);
+    await pool.query("UPDATE t2k_reference.policy_evaluations SET evaluated_by_actor_id='human:substituted' WHERE id=$1",[fresh.id]);
+    try { await expect(promote()).rejects.toThrow(/original bound evaluation audit receipt/); }
+    finally { await pool.query("UPDATE t2k_reference.policy_evaluations SET evaluated_by_actor_id=$2 WHERE id=$1",[fresh.id,evaluator.actorId]); }
     await pool.query(
       "UPDATE t2k_reference.policy_evaluations SET lifecycle_status = 'failed' WHERE id = $1",
       [old.id]

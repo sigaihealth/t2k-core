@@ -1750,6 +1750,10 @@ export class PostgresReferenceLifecycle {
       "holdout",
       operation
     );
+    const evaluationEvents = historicalRollback?.events ?? (await client.query(
+      `SELECT * FROM t2k_reference.lifecycle_events WHERE object_type='policy_evaluation'
+       AND event_type='policy_replay_computed' AND object_id=ANY($1::uuid[])`,[bound.map(row=>row.id)]
+    )).rows.map(row=>camelizeRow<ReferenceLifecycleEventRecord>(row));
     const byId = new Map(allHoldouts.map((row) => [row.id, row]));
     let passingCurrentReplay = false;
     let passingHistoricalWeakReplay = false;
@@ -1764,6 +1768,16 @@ export class PostgresReferenceLifecycle {
         throw new ReferenceLifecycleConflictError(
           `${operation} requires the same replay evidence that was evaluated.`
         );
+      }
+      // The separate audit receipt binds the original evaluator and exact
+      // replay evidence, not only a current recomputation of mutable rows.
+      const receipts = evaluationEvents.filter(e=>e.objectType==="policy_evaluation"&&e.eventType==="policy_replay_computed"&&e.objectId===evaluation.id);
+      const receipt = receipts[0];
+      if (receipts.length!==1 || !receipt || receipt.actorType!=="human" || receipt.actorId!==evaluation.evaluated_by_actor_id ||
+          receipt.payload.candidateId!==candidate.id || receipt.payload.status!==evaluation.lifecycle_status ||
+          receipt.payload.evidenceHash!==evidenceHash || receipt.payload.sampleSize!==metrics.sampleSize ||
+          (historicalRollback && Number(receipt.sequence)>=historicalRollback.deployedBeforeSequence)) {
+        throw new ReferenceLifecycleConflictError(`${operation} requires the original bound evaluation audit receipt.`);
       }
       // The stored result and its (unkeyed) hash can predate an evaluator fix,
       // or be rewritten together by a database actor. Re-execute the bound
@@ -1801,16 +1815,7 @@ export class PostgresReferenceLifecycle {
             warning === "Fewer than 20 held-out episodes: treat this estimate as directional evidence, not statistical generalization; this sample cannot authorize promotion."
               ? "Fewer than 20 held-out episodes: treat this estimate as directional evidence, not statistical generalization."
               : warning) };
-          const receipts = historicalRollback.events.filter(event => event.objectType === "policy_evaluation" &&
-            event.objectId === evaluation.id && event.eventType === "policy_replay_computed");
-          const receipt = receipts[0];
-          if (receipts.length === 1 && receipt && Number(receipt.sequence) < historicalRollback.deployedBeforeSequence &&
-              receipt.actorType === "human" && receipt.actorId === evaluation.evaluated_by_actor_id &&
-              receipt.payload.candidateId === candidate.id && receipt.payload.status === "passed" &&
-              receipt.payload.evidenceHash === evidenceHash && receipt.payload.sampleSize === replay.sampleSize &&
-              semanticHash(legacy) === semanticHash(metrics)) {
-            passingHistoricalWeakReplay = true;
-          }
+          if (semanticHash(legacy) === semanticHash(metrics)) passingHistoricalWeakReplay = true;
         }
       }
     }
@@ -1827,7 +1832,8 @@ export class PostgresReferenceLifecycle {
     promotionId: string,
     currentVersionId: string,
     targetVersionId: string,
-    currentPromoterId: string
+    currentPromoterId: string,
+    currentCandidateId: string
   ) {
     const current = await requireFrozenPolicy(client, currentVersionId);
     const target = await requireFrozenPolicy(client, targetVersionId);
@@ -1863,6 +1869,10 @@ export class PostgresReferenceLifecycle {
       return { approval: e, deployment: e.eventType === "candidate_promoted" ? staged[0]! : e };
     };
     const currentReceipt = promotionReceipt(promotionId, target.id, current, currentPromoterId);
+    if (currentReceipt.approval.payload.candidateId !== currentCandidateId ||
+        current.proposedByActorId !== `candidate:${currentCandidateId}`) {
+      throw new ReferenceLifecycleConflictError("Rollback current promotion candidate binding is invalid.");
+    }
     const promotion = await client.query<{
       id: string; lifecycle_status: string; learning_candidate_id: string; previous_active_version_id: string;
       promoted_by_actor_id: string; deployed_at: Date | string | null;
@@ -1875,7 +1885,7 @@ export class PostgresReferenceLifecycle {
         throw new ReferenceLifecycleConflictError("Rollback cannot reactivate a staged or mismatched historical candidate.");
       }
       const receipt = promotionReceipt(prior.id, prior.previous_active_version_id, target, prior.promoted_by_actor_id);
-      if (receipt.approval.payload.candidateId !== prior.learning_candidate_id ||
+      if (receipt.approval.payload.candidateId !== prior.learning_candidate_id || target.proposedByActorId !== `candidate:${prior.learning_candidate_id}` ||
           Number(receipt.deployment.sequence) >= Number(currentReceipt.approval.sequence)) {
         throw new ReferenceLifecycleConflictError("Rollback historical candidate deployment chronology is invalid.");
       }
@@ -3894,6 +3904,7 @@ export class PostgresReferenceLifecycle {
       const promotion = await one<{
         id: string;
         lifecycle_status: string;
+        learning_candidate_id: string;
         promoted_policy_version_id: string;
         previous_active_version_id: string;
         promoted_by_actor_id: string;
@@ -3901,7 +3912,7 @@ export class PostgresReferenceLifecycle {
         active_version_id: string | null;
       }>(
         client,
-        `SELECT promotions.id, promotions.lifecycle_status,
+        `SELECT promotions.id, promotions.lifecycle_status, promotions.learning_candidate_id,
                 promotions.promoted_policy_version_id,
                 promotions.previous_active_version_id,
                 promotions.promoted_by_actor_id, versions.policy_id,
@@ -3935,7 +3946,7 @@ export class PostgresReferenceLifecycle {
         "The promotion reviewer cannot roll back their own promotion."
       );
       const restorationEvidence = await this.requireRestorativeRollbackEvidence(
-        client, promotion.id, promotion.promoted_policy_version_id, promotion.previous_active_version_id, promotion.promoted_by_actor_id
+        client, promotion.id, promotion.promoted_policy_version_id, promotion.previous_active_version_id, promotion.promoted_by_actor_id, promotion.learning_candidate_id
       );
       await client.query(
         `UPDATE t2k_reference.reasoning_policy_versions
