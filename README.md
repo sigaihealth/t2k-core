@@ -47,7 +47,18 @@ network, private packs, and customer data are separate products.
   for opt-in lifecycle writes, four non-mutating integration tools, and no
   agent-accessible human-governance transitions.
 
-## Core 0.10 stable release
+## Coordinated 0.11 stable release draft
+
+The source checkout prepares Core **0.11.0**, MCP **0.6.0**, and
+create-t2k **0.7.0**, with exact Core 0.11.0 pins in both dependent
+packages and both scaffold profiles. These stable versions are **not
+published or accepted for hosted Studio by this draft**. The public
+coordinated RCs are the separately versioned Core 0.11.0-rc.2,
+MCP 0.6.0-rc.1 and create-t2k 0.7.0-rc.1. The prior stable packages
+remain usable until independently verified stable publication.
+See the [stable draft release and migration notes](docs/releases/0.11.0.md).
+
+### Core 0.10 stable release
 
 Core 0.10.0 adds `@t2kai/core/owl-lineage`. Follow an inferred fact
 through intermediate conclusions to its supporting assertions and
@@ -77,10 +88,13 @@ replaying stored assessments or reusing accepted graph functions.
 
 ## Quick Start
 
-Requirements: Node.js 20.10 or newer and npm.
+Requirements: Node.js 20.10 or newer and npm. The following stable-version
+commands are for use **after** the coordinated stable registry artifacts
+are independently verified. To test the current public RC cohort, pin
+create-t2k 0.7.0-rc.1 (or retain the prior stable 0.6.0).
 
 ```bash
-npx create-t2k@0.6.0 my-decision-loop
+npx create-t2k@0.7.0 my-decision-loop
 cd my-decision-loop
 npm start
 ```
@@ -89,7 +103,7 @@ npm start
 challenger on disjoint held-out evidence, and produces a recommendation that
 still requires human authorization.
 
-The published generated project also includes an optional persisted local
+The generated decision-loop project also includes an optional persisted local
 lifecycle:
 
 ```bash
@@ -104,7 +118,7 @@ to delete the disposable lifecycle data.
 Generate a governed integration-hub project instead:
 
 ```bash
-npx create-t2k@0.6.0 my-integration-hub --profile integration-hub
+npx create-t2k@0.7.0 my-integration-hub --profile integration-hub
 cd my-integration-hub
 npm start
 ```
@@ -204,14 +218,14 @@ walkthrough and safe experiment rules.
 
 ## Connect an MCP Host
 
-Connect an MCP host without a database or credentials:
+After verified stable publication, connect an MCP host without a database or credentials:
 
 ```json
 {
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.5.0"]
+      "args": ["-y", "@t2kai/mcp@0.6.0"]
     }
   }
 }
@@ -229,19 +243,20 @@ persistence or agent writes.
 
 ## Install the Packages
 
-**This source branch stages Core 0.11.0-rc.2, not a published package.** The
-following commands still reference the currently published stable packages.
-The candidate adds portable answer, composite answer and shadow review
-contracts; [candidate release notes](docs/releases/0.11.0-rc.2.md) describe
-host migration and exact local compatibility pins.
+**This source branch prepares the 0.11.0 stable draft; publication and host
+acceptance are pending.** Use the commands below only after the exact stable
+registry artifacts are verified. The independently published RC cohort
+remains separately versioned on `next`; prior stable users can continue
+pinning Core 0.10.0 and MCP 0.5.0. The [stable migration notes](docs/releases/0.11.0.md)
+describe exact coordinated pins, preserved receipts and pending host gates.
 
 
 The canonical npm package is `@t2kai/core`. The namespace mirrors `t2k.ai`;
 the shorter `@t2k` namespace belongs to an unrelated npm user.
 
 ```bash
-npm install @t2kai/core@0.10.0
-npm install @t2kai/mcp@0.5.0
+npm install @t2kai/core@0.11.0
+npm install @t2kai/mcp@0.6.0
 ```
 
 ```ts
@@ -259,7 +274,7 @@ import { compileOntologyPackSet } from "@t2kai/core/compiler";
 import { PostgresReferenceLifecycle } from "@t2kai/core/postgres";
 ```
 
-`@t2kai/core@0.10.0` includes the governed source-mapping,
+`@t2kai/core@0.11.0` includes the governed source-mapping,
 canonical-reconciliation, entity-resolution, and purpose-access exports plus
 the persisted reconciliation review and lineage path documented in the core
 guide.

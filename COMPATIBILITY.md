@@ -24,12 +24,12 @@ The compatibility path is explicit so existing projects can migrate without
 making the public schema lenient. Its future removal would require a major
 package release and migration notice.
 
-## Core 0.11.0-rc.2 (staged, unpublished)
+## Core 0.11.0 (stable release draft, not yet published)
 
 The ontology-pack v1 specification and existing import paths are preserved.
 The new answer, composite and shadow-review wire formats are separately
 versioned, opt-in experimental contracts, not replacements for prior
 application-specific proofs. Keep historical receipts and exact executable
 identities; a candidate cannot authorize, promote, or roll back anything by
-replaying a receipt. The [release and migration plan](docs/releases/0.11.0-rc.2.md)
-defines the coordinated candidate compatibility matrix and pending host gates.
+replaying a receipt. The [stable draft migration plan](docs/releases/0.11.0.md) defines the
+exact stable pins and pending host gates; the [historical RC notes](docs/releases/0.11.0-rc.2.md) remain unchanged.

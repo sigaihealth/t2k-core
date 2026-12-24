@@ -18,9 +18,9 @@ const releaseVersion = /^\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$/;
 const sha = /^[a-f0-9]{40}$/;
 assert.ok(["next","latest"].includes(target.channel), "Specify --channel next or latest.");
 const packages = [
-  { key:"core", name:"@t2kai/core", latestBefore:"0.10.0" },
-  { key:"mcp", name:"@t2kai/mcp", latestBefore:"0.5.0" },
-  { key:"scaffold", name:"create-t2k", latestBefore:"0.6.0" }
+  { key:"core", name:"@t2kai/core", latestBefore:"0.10.0", coordinatedStable:"0.11.0", coordinatedRc:"0.11.0-rc.2" },
+  { key:"mcp", name:"@t2kai/mcp", latestBefore:"0.5.0", coordinatedStable:"0.6.0", coordinatedRc:"0.6.0-rc.1" },
+  { key:"scaffold", name:"create-t2k", latestBefore:"0.6.0", coordinatedStable:"0.7.0", coordinatedRc:"0.7.0-rc.1" }
 ].filter(p => target[p.key]);
 assert.equal(packages[0]?.key,"core","Core must be verified first.");
 for (const p of packages) {
@@ -51,6 +51,7 @@ try {
     assert.equal(new URL(metadata.dist.attestations.url).origin,"https://registry.npmjs.org");
     assert.equal(tags[target.channel],p.version,"Expected package channel does not point to the exact version.");
     if(target.channel==="next") assert.equal(tags.latest,p.latestBefore,"Prerelease unexpectedly changed stable latest.");
+    if(target.channel==="latest"&&p.version===p.coordinatedStable)assert.equal(tags.next,p.coordinatedRc,"Stable publication unexpectedly changed the coordinated RC next tag.");
     if(p.key==="mcp") assert.equal(metadata.dependencies?.["@t2kai/core"],target.core,"MCP registry dependency is not exact Core candidate.");
     print("registry",{package:p.name,version:p.version,gitHead:p.commit,integrity:metadata.dist.integrity,provenance:metadata.dist.attestations.url,tags});
   }

@@ -4,6 +4,22 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
+## [0.11.0] — stable release draft (unpublished)
+
+- Prepare distinct stable package identities Core 0.11.0, MCP 0.6.0 and
+  create-t2k 0.7.0. Both downstream packages and both generated profiles pin
+  exactly Core 0.11.0; no range or prerelease fallback is used.
+- Carry forward the coordinated 0.11.0-rc.2 audit-hardening and semantic
+  contracts without changing their receipt wire versions or the normative
+  ontology-pack v1 schema. Historical candidate notes remain below.
+- Stable release gates still require independent Studio acceptance of the
+  exact published RC cohort, reviewed stable source CI, exact signed stable
+  tags, registry provenance and clean-install verification. Publication and
+  host activation are not established by this draft.
+- See [stable draft migration and release gates](docs/releases/0.11.0.md)
+  for the coordinated package order, schema v3 constraints, preserved older
+  receipts and independently reviewed host build binding.
+
 ## [0.11.0-rc.2] — release candidate
 
 ### Coordinated dependent candidates

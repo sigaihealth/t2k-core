@@ -1,5 +1,7 @@
 # MCP Adapter Guide
 
+> Stable draft: the 0.6.0 MCP and 0.7.0 scaffold commands require verified stable registry publication. Until then, use the public coordinated RCs or prior stable pins.
+
 `@t2kai/mcp` makes the open T2K contracts available to any local MCP host over
 stdio. It is intentionally an adapter, not a second reasoning implementation:
 every tool delegates to `@t2kai/core`, so direct SDK calls and MCP calls follow
@@ -42,7 +44,7 @@ Cursor event sequence numbers are decimal strings and not security tokens.
 ## Install and Check
 
 ```bash
-npx -y @t2kai/mcp@0.5.0 --help
+npx -y @t2kai/mcp@0.6.0 --help
 ```
 
 Add the server to the host's MCP server map:
@@ -52,7 +54,7 @@ Add the server to the host's MCP server map:
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.5.0"]
+      "args": ["-y", "@t2kai/mcp@0.6.0"]
     }
   }
 }
@@ -137,7 +139,7 @@ Automatic migration is disabled by default:
 ```bash
 export T2K_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:5432/t2k'
 export T2K_MCP_AUTO_MIGRATE=true
-npx -y @t2kai/mcp@0.5.0
+npx -y @t2kai/mcp@0.6.0
 ```
 
 For production-like use, run migration in a controlled deployment step and
