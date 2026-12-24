@@ -20,6 +20,7 @@ import {
   canonicalSourceMappingHash,
   parseOntologyPackManifest,
   reconcileCanonicalRecords,
+  evaluateReferenceReplayV2 as rootReplayV2,
 } from "@t2kai/core";
 import { compileOntologyPackSet } from "@t2kai/core/compiler";
 import { compileOwlProofs, verifyOwlProofs } from "@t2kai/core/owl-proofs";
@@ -27,6 +28,7 @@ import { compareOwlLineage, deriveOwlLineage, verifyOwlLineage } from "@t2kai/co
 import { ANSWER_VERSION, computeOwlAnswerSnapshotHash, createAnswerReceipt, verifyAnswerReceipt } from "@t2kai/core/answer";
 import { COMPOSITE_ANSWER_VERSION, createCompositeAnswerReceipt, verifyCompositeAnswerReceipt } from "@t2kai/core/composite-answer";
 import { SHADOW_REVIEW_VERSION, freezeShadowCandidate, createShadowReview, verifyShadowReview } from "@t2kai/core/shadow-review";
+import { REFERENCE_REPLAY_V2_FORMAT, evaluateReferenceReplayV2, hashReferenceReplayV2Inputs, hashReferenceReplayV2ReviewedBaseline, verifyReferenceReplayV2Result } from "@t2kai/core/reference-replay-v2";
 import { createRequire } from "node:module";
 import {
   compileGraphFunction,
@@ -42,6 +44,7 @@ import {
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import Ajv from "ajv";
+import Ajv2020 from "ajv/dist/2020.js";
 
 // Exercise the public subpath from the installed archive.
 const ns = "https://example.org/order/";
@@ -102,6 +105,27 @@ for (const name of ["t2k-answer.v1", "t2k-composite-answer.v1", "t2k-shadow-revi
   wireSchemas.set(name, new Ajv().compile(schema));
 }
 const actualBuild = JSON.parse(await readFile(resolvePackageFile.resolve("@t2kai/core/package.json"), "utf8")).t2kReasoningBuild.buildHash;
+const actualManifest = JSON.parse(await readFile(resolvePackageFile.resolve("@t2kai/core/package.json"), "utf8"));
+assert.equal(rootReplayV2, evaluateReferenceReplayV2);
+const gate = {minimumEpisodes:20,minimumImprovement:0,confidenceZ:1.96,minimumCoverage:.2};
+const replayPolicy = action => ({referencePolicy:{rules:[],defaultAction:action,evaluation:gate}});
+const replayInput = {baselineSpecification:replayPolicy("old"),candidateSpecification:replayPolicy("new"),
+  episodes:Array.from({length:20},(_,i)=>({episodeId:"synthetic-"+i,state:{},loggedAction:i%2?"new":"old",
+    scalarReward:i%2?1:-1,learningMode:"supervised_feedback",behaviorProbability:null,guardrailViolation:false}))};
+const replayHashes=hashReferenceReplayV2Inputs(replayInput);
+const reviewedBaseline={baselineSpecificationHash:replayHashes.baselineSpecificationHash,evaluation:gate,reviewArtifactHash:"a".repeat(64)};
+const engineIdentity={packageName:"@t2kai/core",version:actualManifest.version,buildHash:actualBuild};
+const replayEnvelope={format:REFERENCE_REPLAY_V2_FORMAT,mode:"strict",...replayInput,hashes:replayHashes,reviewedBaseline,
+  reviewedBaselineHash:hashReferenceReplayV2ReviewedBaseline(reviewedBaseline),engineIdentity};
+const v2Schema=JSON.parse(await readFile(resolvePackageFile.resolve("@t2kai/core/schema/t2k-reference-replay.v2.json"),"utf8"));
+const validateV2=new Ajv2020({strict:false}).compile(v2Schema);
+const v2Receipt=evaluateReferenceReplayV2(replayEnvelope);
+assert.equal(validateV2(replayEnvelope),true);
+assert.equal(validateV2(v2Receipt),true);
+assert.equal(v2Receipt.authorization,"not_authorized");
+assert.equal(verifyReferenceReplayV2Result(replayEnvelope,v2Receipt,{engineIdentity,contractHash:v2Receipt.contractHash,resultHash:v2Receipt.resultHash}),true);
+assert.equal(verifyReferenceReplayV2Result(replayEnvelope,{...v2Receipt,authorization:"authorized"}),false);
+
 const reviewedInput = { method: "owl_fact", quads: lineageInput, sourceRef: "synthetic://order",
   fact: { s: ns + "P", p: ns + "partOfOrder", o: ns + "O" },
   scope: { questionRef: "order-proof", graphKey: "synthetic.order", asOf: "2026-01-01T00:00:00Z",

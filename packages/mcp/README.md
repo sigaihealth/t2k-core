@@ -6,11 +6,7 @@ reconcile supplied evidence, propose reversible entity links, evaluate
 purpose-limited access and policies, and optionally inspect or write a local
 governed lifecycle.
 
-Node.js 20.10 or newer is required. This stable release draft pins Core
-0.11.0 exactly; run the 0.6.0 commands only after the exact stable registry
-artifacts are verified. The separately published RC is MCP 0.6.0-rc.1 with
-Core 0.11.0-rc.2; prior stable users can continue using MCP 0.5.0
-(Core 0.8.0). Hosted Studio acceptance is not established by this draft.
+Node.js 20.10 or newer is required. This candidate pins Core 0.12.0-rc.2 exactly. The 0.6.0 commands below use the verified stable MCP with Core 0.11.0. Use candidate MCP 0.7.0-rc.2 only after separate registry verification. Hosted Studio candidate acceptance is not established.
 
 ## Start in the Safe Default Mode
 

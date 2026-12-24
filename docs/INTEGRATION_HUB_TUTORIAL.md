@@ -1,6 +1,6 @@
 # Build and Test a Governed Integration Hub with T2K Core
 
-> Stable draft: the 0.6.0 MCP and 0.7.0 scaffold commands require verified stable registry publication. Until then, use the public coordinated RCs or prior stable pins.
+> The 0.6.0 MCP and 0.7.0 scaffold commands below use the verified stable cohort with Core 0.11.0. The next replay v2 candidate is separately versioned and requires registry verification.
 
 This tutorial offers two runnable paths. The generated profile is the smallest
 way to inspect a complete evidence packet. The repository demo adds a browser

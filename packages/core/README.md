@@ -29,9 +29,7 @@ subpaths are server-side modules.
 
 Source mapping, canonical reconciliation, entity resolution, purpose-access,
 and persisted reconciliation-review APIs remain available in this
-`@t2kai/core@0.11.0` stable release draft (not published or independently
-accepted by hosted Studio). The public candidate is 0.11.0-rc.2;
-the prior stable package is 0.10.0.
+`@t2kai/core@0.12.0-rc.2` candidate (not yet published or accepted by hosted Studio). The verified stable package is 0.11.0. This candidate adds the non-authorizing, versioned `@t2kai/core/reference-replay-v2` API; the v1 evaluator and historical receipts are unchanged.
 
 Additions from the coordinated RC: `@t2kai/core/answer`, `@t2kai/core/composite-answer` and
 `@t2kai/core/shadow-review` provide bounded, read-only receipt replay and
@@ -67,6 +65,9 @@ same access restrictions. Replay depends on the original blank node
 labels. The bounded profile supports named hierarchies, domain and
 range, inverse, symmetric and transitive properties, and chains of two
 through eight properties. A chain longer than eight fails closed by design.
+Every way to combine consecutive links of a transitive property is kept as a
+derivation, so a run of about 50 links (at most 66, with short identifiers)
+reaches the limits, and a longer one fails closed.
 Unsupported OWL predicates/declarations and anonymous schema expressions appear
 in optional replay-bound `profileWarnings`; their asserted triples are retained,
 but these constructs do not produce inferences. A verified report is not a full
@@ -189,6 +190,12 @@ only packs whose lifecycle status is `accepted`; a compatible draft cannot
 silently shadow an accepted version or enter a deployment resolution.
 Equivalent semantic input in the same mode produces identical resolution and
 definition hashes.
+
+Dependency and root versions take an exact version (`1.2.0`), `^1.2.0`,
+`~1.2.0`, comparators separated by spaces (`>=1.2.0 <2.0.0`) or `*` (also `latest`). A version
+without a patch number, such as `1.2`, means `1.2.0`. The compiler reports any
+other form, such as `^1`, `1.x` or `>= 1.2.0`, as `unsupported_version_range`:
+an error for a required pack and a warning for an optional one.
 
 ## Validate the Standard
 
@@ -829,3 +836,12 @@ persistence.
 ## License
 
 Apache-2.0. Contributions require DCO sign-off in the public repository.
+
+### Proposed strict reference replay v2 (unreleased source proposal)
+
+The [versioned review-only contract](../../docs/releases/reference-replay-v2-proposal.md)
+binds exact ordered replay evidence, equal baseline-owned thresholds, a
+reviewed baseline commitment and caller-declared package identity to a
+recomputable numeric result. Legacy diagnostics never confer eligibility.
+It leaves stable v1 evaluator and receipt semantics unchanged; do not use
+this source proposal as a published registry artifact or activation approval.

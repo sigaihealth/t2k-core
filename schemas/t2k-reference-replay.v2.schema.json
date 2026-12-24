@@ -1,0 +1,812 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://t2k.ai/schemas/t2k-reference-replay.v2.schema.json",
+  "title": "T2K reference replay v2 envelope",
+  "description": "Pure evidence review contract. Schema validation alone does not establish hashes, reviewed policy, evidential eligibility or authority.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/input"
+    },
+    {
+      "$ref": "#/$defs/result"
+    }
+  ],
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "mode": {
+      "enum": [
+        "strict",
+        "legacy_diagnostic"
+      ]
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "minimumEpisodes",
+        "minimumImprovement",
+        "confidenceZ",
+        "minimumCoverage"
+      ],
+      "properties": {
+        "minimumEpisodes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "minimumImprovement": {
+          "type": "number"
+        },
+        "confidenceZ": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "minimumCoverage": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "strictGate": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/gate"
+        },
+        {
+          "properties": {
+            "minimumEpisodes": {
+              "minimum": 20,
+              "maximum": 9007199254740991
+            },
+            "minimumImprovement": {
+              "minimum": 0
+            },
+            "confidenceZ": {
+              "minimum": 1.96
+            },
+            "minimumCoverage": {
+              "minimum": 0.2
+            }
+          }
+        }
+      ]
+    },
+    "hashes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baselineSpecificationHash",
+        "candidateSpecificationHash",
+        "selectedEvidenceHash"
+      ],
+      "properties": {
+        "baselineSpecificationHash": {
+          "$ref": "#/$defs/hash"
+        },
+        "candidateSpecificationHash": {
+          "$ref": "#/$defs/hash"
+        },
+        "selectedEvidenceHash": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "reviewedBaseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baselineSpecificationHash",
+        "evaluation",
+        "reviewArtifactHash"
+      ],
+      "properties": {
+        "baselineSpecificationHash": {
+          "$ref": "#/$defs/hash"
+        },
+        "evaluation": {
+          "$ref": "#/$defs/gate"
+        },
+        "reviewArtifactHash": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "engineIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packageName",
+        "version",
+        "buildHash"
+      ],
+      "properties": {
+        "packageName": {
+          "const": "@t2kai/core"
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$"
+        },
+        "buildHash": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "reportedEngineIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packageName",
+        "version",
+        "buildHash",
+        "verification"
+      ],
+      "properties": {
+        "packageName": {
+          "const": "@t2kai/core"
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$"
+        },
+        "buildHash": {
+          "$ref": "#/$defs/hash"
+        },
+        "verification": {
+          "const": "caller_declared_not_verified"
+        }
+      }
+    },
+    "episode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "episodeId",
+        "state",
+        "loggedAction",
+        "scalarReward",
+        "learningMode",
+        "behaviorProbability",
+        "guardrailViolation"
+      ],
+      "properties": {
+        "episodeId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "type": "object"
+        },
+        "loggedAction": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scalarReward": {
+          "type": "number"
+        },
+        "learningMode": {
+          "enum": [
+            "none",
+            "supervised_feedback",
+            "contextual_bandit",
+            "sequential_rl",
+            "optimization"
+          ]
+        },
+        "behaviorProbability": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "guardrailViolation": {
+          "type": "boolean"
+        }
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "mode",
+        "baselineSpecification",
+        "candidateSpecification",
+        "episodes",
+        "hashes",
+        "reviewedBaseline",
+        "reviewedBaselineHash",
+        "engineIdentity"
+      ],
+      "properties": {
+        "format": {
+          "const": "t2k.reference-replay.v2"
+        },
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "baselineSpecification": {
+          "type": "object",
+          "required": [
+            "referencePolicy"
+          ]
+        },
+        "candidateSpecification": {
+          "type": "object",
+          "required": [
+            "referencePolicy"
+          ]
+        },
+        "episodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/episode"
+          },
+          "maxItems": 1000
+        },
+        "hashes": {
+          "$ref": "#/$defs/hashes"
+        },
+        "reviewedBaseline": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/reviewedBaseline"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewedBaselineHash": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/hash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "engineIdentity": {
+          "$ref": "#/$defs/engineIdentity"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "strict"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "baselineSpecification": {
+                "properties": {
+                  "referencePolicy": {
+                    "type": "object",
+                    "required": [
+                      "evaluation"
+                    ],
+                    "properties": {
+                      "evaluation": {
+                        "$ref": "#/$defs/strictGate"
+                      }
+                    }
+                  }
+                }
+              },
+              "candidateSpecification": {
+                "properties": {
+                  "referencePolicy": {
+                    "type": "object",
+                    "required": [
+                      "evaluation"
+                    ],
+                    "properties": {
+                      "evaluation": {
+                        "$ref": "#/$defs/strictGate"
+                      }
+                    }
+                  }
+                }
+              },
+              "reviewedBaseline": {
+                "$ref": "#/$defs/reviewedBaseline"
+              },
+              "reviewedBaselineHash": {
+                "$ref": "#/$defs/hash"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reviewedBaseline": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reviewedBaselineHash": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "reviewedBaselineHash": {
+                "$ref": "#/$defs/hash"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "mode",
+        "contractStatus",
+        "engineIdentity",
+        "hashes",
+        "reviewedBaseline",
+        "reviewedBaselineHash",
+        "declaredBaselineGate",
+        "declaredCandidateGate",
+        "effectiveGate",
+        "contractHash",
+        "numericalVerdict",
+        "legacyVerdict",
+        "eligibleForReview",
+        "authorization",
+        "reasonCodes",
+        "replay",
+        "resultHash"
+      ],
+      "properties": {
+        "format": {
+          "const": "t2k.reference-replay.v2"
+        },
+        "mode": {
+          "$ref": "#/$defs/mode"
+        },
+        "contractStatus": {
+          "enum": [
+            "validated",
+            "diagnostic_only"
+          ]
+        },
+        "engineIdentity": {
+          "$ref": "#/$defs/reportedEngineIdentity"
+        },
+        "hashes": {
+          "$ref": "#/$defs/hashes"
+        },
+        "reviewedBaseline": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/reviewedBaseline"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewedBaselineHash": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/hash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "declaredBaselineGate": {
+          "$ref": "#/$defs/gate"
+        },
+        "declaredCandidateGate": {
+          "$ref": "#/$defs/gate"
+        },
+        "effectiveGate": {
+          "$ref": "#/$defs/gate"
+        },
+        "contractHash": {
+          "$ref": "#/$defs/hash"
+        },
+        "numericalVerdict": {
+          "enum": [
+            "passed",
+            "failed",
+            "needs_review"
+          ]
+        },
+        "legacyVerdict": {
+          "enum": [
+            "passed",
+            "failed",
+            "needs_review",
+            null
+          ]
+        },
+        "eligibleForReview": {
+          "type": "boolean"
+        },
+        "authorization": {
+          "const": "not_authorized"
+        },
+        "reasonCodes": {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "strict_contract_validated",
+              "legacy_diagnostic_only",
+              "baseline_below_floor",
+              "candidate_gate_mismatch",
+              "reviewed_baseline_not_supplied",
+              "numerical_pass",
+              "numerical_fail",
+              "numerical_needs_review"
+            ]
+          }
+        },
+        "replay": {
+          "$ref": "#/$defs/replay"
+        },
+        "resultHash": {
+          "$ref": "#/$defs/hash"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "legacy_diagnostic"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "contractStatus": {
+                "const": "diagnostic_only"
+              },
+              "eligibleForReview": {
+                "const": false
+              },
+              "legacyVerdict": {
+                "enum": [
+                  "passed",
+                  "failed",
+                  "needs_review"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "strict"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "contractStatus": {
+                "const": "validated"
+              },
+              "legacyVerdict": {
+                "const": null
+              },
+              "reviewedBaseline": {
+                "$ref": "#/$defs/reviewedBaseline"
+              },
+              "reviewedBaselineHash": {
+                "$ref": "#/$defs/hash"
+              },
+              "declaredBaselineGate": {
+                "$ref": "#/$defs/strictGate"
+              },
+              "declaredCandidateGate": {
+                "$ref": "#/$defs/strictGate"
+              },
+              "effectiveGate": {
+                "$ref": "#/$defs/strictGate"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eligibleForReview": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "const": "strict"
+              },
+              "numericalVerdict": {
+                "const": "passed"
+              },
+              "replay": {
+                "properties": {
+                  "status": {
+                    "const": "passed"
+                  },
+                  "statisticallyWeak": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reviewedBaseline": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reviewedBaselineHash": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "reviewedBaselineHash": {
+                "$ref": "#/$defs/hash"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "estimate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "estimatedReward",
+        "standardError",
+        "confidenceLower",
+        "confidenceUpper",
+        "matchingEpisodes",
+        "coverage",
+        "guardrailViolations"
+      ],
+      "properties": {
+        "estimatedReward": {
+          "type": "number"
+        },
+        "standardError": {
+          "type": "number",
+          "minimum": 0
+        },
+        "confidenceLower": {
+          "type": "number"
+        },
+        "confidenceUpper": {
+          "type": "number"
+        },
+        "matchingEpisodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "coverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "guardrailViolations": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "support": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baselineAction",
+        "candidateAction",
+        "episodeCount",
+        "baselineMatchingEpisodes",
+        "candidateMatchingEpisodes",
+        "baselineCoverage",
+        "candidateCoverage",
+        "sufficient"
+      ],
+      "properties": {
+        "baselineAction": {
+          "type": "string"
+        },
+        "candidateAction": {
+          "type": "string"
+        },
+        "episodeCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "baselineMatchingEpisodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "candidateMatchingEpisodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "baselineCoverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "candidateCoverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "sufficient": {
+          "type": "boolean"
+        }
+      }
+    },
+    "episodeResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "episodeId",
+        "loggedAction",
+        "candidateAction",
+        "baselineAction",
+        "scalarReward",
+        "behaviorProbability",
+        "guardrailViolation"
+      ],
+      "properties": {
+        "episodeId": {
+          "type": "string"
+        },
+        "loggedAction": {
+          "type": "string"
+        },
+        "candidateAction": {
+          "type": "string"
+        },
+        "baselineAction": {
+          "type": "string"
+        },
+        "scalarReward": {
+          "type": "number"
+        },
+        "behaviorProbability": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "guardrailViolation": {
+          "type": "boolean"
+        }
+      }
+    },
+    "replay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "sampleSize",
+        "minimumEpisodes",
+        "minimumCoverage",
+        "statisticallyWeak",
+        "candidate",
+        "baseline",
+        "estimatedImprovement",
+        "improvementStandardError",
+        "improvementConfidenceLower",
+        "improvementConfidenceUpper",
+        "actionChanges",
+        "changedActionSupport",
+        "status",
+        "warnings",
+        "episodeResults"
+      ],
+      "properties": {
+        "method": {
+          "const": "inverse_propensity_score"
+        },
+        "sampleSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "minimumEpisodes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "minimumCoverage": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "statisticallyWeak": {
+          "type": "boolean"
+        },
+        "candidate": {
+          "$ref": "#/$defs/estimate"
+        },
+        "baseline": {
+          "$ref": "#/$defs/estimate"
+        },
+        "estimatedImprovement": {
+          "type": "number"
+        },
+        "improvementStandardError": {
+          "type": "number",
+          "minimum": 0
+        },
+        "improvementConfidenceLower": {
+          "type": "number"
+        },
+        "improvementConfidenceUpper": {
+          "type": "number"
+        },
+        "actionChanges": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "changedActionSupport": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/support"
+          }
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "failed",
+            "needs_review"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "episodeResults": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/episodeResult"
+          },
+          "maxItems": 1000
+        }
+      }
+    }
+  }
+}

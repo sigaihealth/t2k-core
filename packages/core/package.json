@@ -1,6 +1,6 @@
 {
   "name": "@t2kai/core",
-  "version": "0.11.0",
+  "version": "0.12.0-rc.2",
   "description": "Contracts, ontology pack compiler, and API client for governed T2K decision systems.",
   "license": "Apache-2.0",
   "keywords": [
@@ -78,7 +78,13 @@
       "import": "./dist/shadow-review.js",
       "default": "./dist/shadow-review.js"
     },
-    "./schema/t2k-shadow-review.v1.json": "./dist/schema/t2k-shadow-review.v1.schema.json"
+    "./schema/t2k-shadow-review.v1.json": "./dist/schema/t2k-shadow-review.v1.schema.json",
+    "./reference-replay-v2": {
+      "types": "./dist/reference-replay-v2.d.ts",
+      "import": "./dist/reference-replay-v2.js",
+      "default": "./dist/reference-replay-v2.js"
+    },
+    "./schema/t2k-reference-replay.v2.json": "./dist/schema/t2k-reference-replay.v2.schema.json"
   },
   "types": "./dist/index.d.ts",
   "scripts": {

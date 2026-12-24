@@ -104,6 +104,10 @@ interface Entry {
   t: OwlTriple;
   fact: OwlLineageFact;
   deps: Set<Entry>;
+  /** Entries that this one supports directly. */
+  users: Set<Entry>;
+  /** Higher than the rank of every entry in deps. */
+  rank: number;
   proofs: Set<string>;
 }
 type Index = Map<string, Map<string, Entry[]>>;
@@ -180,7 +184,7 @@ export function deriveOwlLineage(quads: Iterable<OwlProofQuad>, options: OwlLine
   for (const k of Object.keys(limits) as (keyof typeof limits)[]) {
     requireValue(Number.isSafeInteger(cap[k]) && cap[k] >= 0 && cap[k] <= limits[k], "invalid " + k);
   }
-  let count = 0, chars = 0, work = 0, proofs = 0, references = 0;
+  let count = 0, chars = 0, work = 0, moves = 0, proofs = 0, references = 0;
   const tick = () => requireValue(++work <= cap.maxSteps, "maxSteps exceeded");
   const input = new Map<string, OwlTriple>();
   let scope: string | undefined;
@@ -201,7 +205,7 @@ export function deriveOwlLineage(quads: Iterable<OwlProofQuad>, options: OwlLine
   function add(t: OwlTriple, depth: number): Entry {
     requireValue(all.size < cap.maxFacts, "maxFacts exceeded");
     const fact = { ...t, asserted: depth === 0, depth, derivations: [] };
-    const entry: Entry = { id: all.size, t, fact, deps: new Set(), proofs: new Set() };
+    const entry: Entry = { id: all.size, t, fact, deps: new Set(), users: new Set(), rank: 0, proofs: new Set() };
     all.set(key(t), entry);
     return entry;
   }
@@ -217,7 +221,7 @@ export function deriveOwlLineage(quads: Iterable<OwlProofQuad>, options: OwlLine
     for (const p of new Set(path.steps.map(step => step.predicate))) append(touched, p, path);
 
   // Dependency check is iterative, including for asserted facts with alternatives.
-  function circular(target: Entry, premises: Entry[]) {
+  function searchSupport(target: Entry, premises: Entry[]) {
     const stack = [...premises], visited = new Set<Entry>();
     while (stack.length) {
       tick();
@@ -226,6 +230,30 @@ export function deriveOwlLineage(quads: Iterable<OwlProofQuad>, options: OwlLine
       if (visited.has(item)) continue;
       visited.add(item);
       for (const child of item.deps) { tick(); stack.push(child); }
+    }
+    return false;
+  }
+  const rankAbove = (premises: Entry[]) => 1 + Math.max(...premises.map(e => e.rank));
+  // Entries rank above their support. Raising the target above new premises also
+  // raises what rests on it, and meets a premise there exactly when it is circular.
+  // Raising has a step budget of its own. Once it is spent, search all support.
+  function circular(target: Entry, premises: Entry[]) {
+    if (moves > cap.maxSteps) return searchSupport(target, premises);
+    if (premises.includes(target)) return true;
+    const rank = rankAbove(premises);
+    if (rank <= target.rank) return false;
+    const raised = [target], ranks = [target.rank];
+    target.rank = rank;
+    for (const item of raised) for (const user of item.users) {
+      if (++moves > cap.maxSteps) return searchSupport(target, premises);
+      if (premises.includes(user)) {
+        while (raised.length) raised.pop()!.rank = ranks.pop()!;
+        return true;
+      }
+      if (user.rank > item.rank) continue;
+      raised.push(user);
+      ranks.push(user.rank);
+      user.rank = item.rank + 1;
     }
     return false;
   }
@@ -245,10 +273,14 @@ export function deriveOwlLineage(quads: Iterable<OwlProofQuad>, options: OwlLine
       requireValue(references <= 16_777_216, "proof reference budget exceeded");
       if (!entry) {
         entry = add(t, round);
+        entry.rank = rankAbove(premises);
         next.push(entry);
       }
       entry.proofs.add(signature);
-      for (const premise of premises) entry.deps.add(premise);
+      for (const premise of premises) {
+        entry.deps.add(premise);
+        premise.users.add(entry);
+      }
       entry.fact.derivations.push({
         rule, depth: round, premises: premises.map(e => ({ ...e.t })), schema: schema.map(e => ({ ...e.t })),
       });

@@ -73,12 +73,12 @@ test("both downstream workflows verify Core registry preflight before publicatio
   }
 });
 
-// Current stable draft identity checks; keep the historical RC fixtures above.
-test("coordinated stable draft manifests, both template pins and lock agree exactly",async()=>{
+// Current candidate identity checks; keep historical release fixtures unchanged.
+test("coordinated replay-v2 candidate manifests, both template pins and lock agree exactly",async()=>{
   const read=async(file)=>JSON.parse(await fs.readFile(new URL("../"+file,import.meta.url),"utf8"));
   const root=await read("package.json"),core=await read("packages/core/package.json"),
     mcp=await read("packages/mcp/package.json"),scaffold=await read("packages/create-t2k/package.json"),lock=await read("package-lock.json");
-  assert.equal(root.version,"0.11.0");assert.equal(core.version,"0.11.0");assert.equal(mcp.version,"0.6.0");assert.equal(scaffold.version,"0.7.0");
+  assert.equal(root.version,"0.12.0-rc.2");assert.equal(core.version,"0.12.0-rc.2");assert.equal(mcp.version,"0.7.0-rc.2");assert.equal(scaffold.version,"0.8.0-rc.2");
   assert.equal(mcp.dependencies["@t2kai/core"],core.version);
   for(const profile of ["template","template-integration-hub"]){
     assert.equal((await read(`packages/create-t2k/${profile}/package.json.template`)).dependencies["@t2kai/core"],core.version);
@@ -89,7 +89,7 @@ test("coordinated stable draft manifests, both template pins and lock agree exac
   assert.equal(lock.packages["packages/mcp"].dependencies["@t2kai/core"],core.version);
   assert.equal(lock.packages["packages/create-t2k"].version,scaffold.version);
   for(const [manifest,prefix] of [[core,"core-v"],[mcp,"mcp-v"],[scaffold,"create-t2k-v"]]){
-    assert.equal(selectReleaseChannel({packageName:manifest.name,version:manifest.version,tag:prefix+manifest.version}),"latest");
+    assert.equal(selectReleaseChannel({packageName:manifest.name,version:manifest.version,tag:prefix+manifest.version}),"next");
   }
 });
 test("coordinated stable downstream publication requires exact stable latest Core, not the RC",()=>{

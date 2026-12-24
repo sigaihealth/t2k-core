@@ -1,6 +1,6 @@
 # MCP Adapter Guide
 
-> Stable draft: the 0.6.0 MCP and 0.7.0 scaffold commands require verified stable registry publication. Until then, use the public coordinated RCs or prior stable pins.
+> The 0.6.0 MCP and 0.7.0 scaffold commands below use the verified stable cohort with Core 0.11.0. The next replay v2 candidate is separately versioned and requires registry verification.
 
 `@t2kai/mcp` makes the open T2K contracts available to any local MCP host over
 stdio. It is intentionally an adapter, not a second reasoning implementation:
