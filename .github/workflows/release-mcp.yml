@@ -92,6 +92,8 @@ jobs:
           T2K_RELEASE_COMMIT_SHA: ${{ steps.github-release-tag.outputs.commit-sha }}
           T2K_RELEASE_MAIN_REF: refs/remotes/origin/main
           T2K_RELEASE_TAG_OBJECT_SHA: ${{ steps.github-release-tag.outputs.tag-object-sha }}
+      - name: Verify exact published Core dependency
+        run: node scripts/verify-core-registry-dependency.mjs packages/mcp/package.json
       - name: Select verified release channel
         id: release-channel
         run: |

@@ -281,6 +281,15 @@ export interface ReferenceExecutionReceiptRecord {
   receivedAt: string;
 }
 
+export interface ReferenceExecutionReceiptSettlementRecord {
+  receiptId: string;
+  outcome: "succeeded" | "failed";
+  evidence: JsonObject;
+  rationale: string;
+  settledByActorId: string;
+  settledAt: string;
+}
+
 export interface ReferenceObservationRecord {
   id: string;
   decisionEpisodeId: string;
@@ -394,6 +403,22 @@ export interface ReferenceEventChainVerification {
   eventCount: number;
   headHash: string;
   invalidSequence: number | null;
+  /** Present only for an explicitly supplied external anchor. */
+  anchorMatched?: boolean;
+}
+
+/** A previously trusted, independently retained event prefix. */
+export interface ReferenceEventChainAnchor {
+  eventCount: number;
+  headHash: string;
+}
+
+export interface ReferenceFrozenArtifactVerification {
+  valid: boolean;
+  policyVersionCount: number;
+  contextCount: number;
+  invalidPolicyVersionIds: string[];
+  invalidContextIds: string[];
 }
 
 export class ReferenceLifecycleError extends Error {
@@ -516,9 +541,19 @@ function compareSemanticVersions(left: string, right: string) {
   return 0;
 }
 
+function requireDatabaseUnicode(value: string, label: string) {
+  // JSONB and PostgreSQL text cannot preserve NUL or lone UTF-16 surrogates.
+  if (/[\u0000\uD800-\uDFFF]/u.test(value)) {
+    throw new ReferenceLifecycleValidationError(`${label} must contain valid database Unicode text.`);
+  }
+  return value;
+}
+
 function json(value: unknown) {
   try {
-    const serialized = JSON.stringify(value, (_key, item: unknown) => {
+    const serialized = JSON.stringify(value, (key, item: unknown) => {
+      requireDatabaseUnicode(key, "JSON key");
+      if (typeof item === "string") requireDatabaseUnicode(item, "JSON value");
       if (item === undefined) {
         throw new ReferenceLifecycleValidationError(
           "Lifecycle values must not contain undefined."
@@ -554,7 +589,7 @@ function requireText(value: unknown, label: string) {
   if (typeof value !== "string" || !value.trim()) {
     throw new ReferenceLifecycleValidationError(`${label} is required.`);
   }
-  return value.trim();
+  return requireDatabaseUnicode(value.trim(), label);
 }
 
 function requireSha256(value: unknown, label: string) {
@@ -640,7 +675,7 @@ function requireDifferentActor(
   priorActorId: string,
   message: string
 ) {
-  if (actorId === priorActorId) {
+  if (actorId.normalize("NFC").toLowerCase() === priorActorId.normalize("NFC").toLowerCase()) {
     throw new ReferenceLifecycleConflictError(message);
   }
 }
@@ -1083,18 +1118,86 @@ function camelKey(key: string) {
   return key.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase());
 }
 
+function databaseTimestampIso(value: unknown): string {
+  // pg's built-in timestamp parser yields Date; caller-provided parsers and
+  // row_to_json may yield the original offset-bearing database string.
+  const date = value instanceof Date ? value :
+    typeof value === "string" && /(?:Z|[+-]\d{2}(?::?\d{2})?)$/.test(value)
+      ? new Date(value.replace(/([+-]\d{2})$/, "$1:00").replace(" ", "T"))
+      : null;
+  if (!date || !Number.isFinite(date.getTime())) {
+    throw new ReferenceLifecycleValidationError("Database timestamp must represent an explicit instant.");
+  }
+  return date.toISOString();
+}
+
 function camelizeRow<T>(row: QueryResultRow): T {
   const record: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row)) {
-    record[camelKey(key)] = value instanceof Date ? value.toISOString() : value;
+    record[camelKey(key)] = value != null && (value instanceof Date || key.endsWith("_at")) ? databaseTimestampIso(value) : value;
   }
   return record as T;
 }
 
+type FrozenPolicyRow = ReferencePolicyVersionRecord & {
+  policyKey: string; policyDecisionType: string; parentContentHash: string | null; parentPolicyId: string | null;
+};
+
+function policyBindingValid(policy: FrozenPolicyRow) {
+  if (policy.parentVersionId && (policy.parentPolicyId !== policy.policyId || !policy.parentContentHash)) return false;
+  try { return policy.contentHash === semanticHash({
+    policyKey: policy.policyKey,
+    policyVersion: policy.policyVersion,
+    learningMode: policy.learningMode,
+    specification: policy.specification,
+    rewardSpec: policy.rewardSpec,
+    parentContentHash: policy.parentContentHash,
+  }); } catch { return false; }
+}
+
+function contextBindingValid(context: ReferenceDecisionContextRecord, policy: FrozenPolicyRow) {
+  try { return context.decisionType === policy.policyDecisionType &&
+    context.policyContentHash === policy.contentHash &&
+    context.policyVersionId === policy.id &&
+    context.contextHash === semanticHash({
+      contextKey: context.contextKey, question: context.question, decisionType: context.decisionType,
+      stateSnapshot: context.stateSnapshot, objective: context.objective, constraints: context.constraints,
+      requiredAuthority: context.requiredAuthority, learningContract: context.learningContract,
+      activePolicy: { policyVersionId: policy.id, policyVersion: policy.policyVersion,
+        contentHash: policy.contentHash, specification: policy.specification },
+    }); } catch { return false; }
+}
+
+const FROZEN_POLICY_SELECT = `SELECT versions.*, policies.policy_key, policies.decision_type AS policy_decision_type,
+    parent.content_hash AS parent_content_hash, parent.policy_id AS parent_policy_id
+    FROM t2k_reference.reasoning_policy_versions versions
+    JOIN t2k_reference.reasoning_policies policies ON policies.id = versions.policy_id
+    LEFT JOIN t2k_reference.reasoning_policy_versions parent ON parent.id = versions.parent_version_id`;
+
+async function requireFrozenPolicy(client: PoolClient, id: string) {
+  const row = await one(client, FROZEN_POLICY_SELECT + " WHERE versions.id = $1 FOR SHARE OF versions",
+    [id], "Frozen policy version not found.");
+  const policy = camelizeRow<FrozenPolicyRow>(row);
+  if (!policyBindingValid(policy)) throw new ReferenceLifecycleConflictError("Frozen policy content hash or parent binding does not match persisted content.");
+  return policy;
+}
+
+async function requireFrozenContext(client: PoolClient, id: string) {
+  const row = await one(client, "SELECT * FROM t2k_reference.decision_contexts WHERE id = $1 FOR SHARE",
+    [id], "Frozen Decision Context not found.");
+  const context = camelizeRow<ReferenceDecisionContextRecord>(row);
+  const policy = await requireFrozenPolicy(client, context.policyVersionId);
+  if (!contextBindingValid(context, policy)) throw new ReferenceLifecycleConflictError("Frozen Decision Context hash or policy binding does not match persisted content.");
+  return { context, policy };
+}
+
 function verifyLifecycleEventRows(
-  rows: QueryResultRow[]
+  rows: QueryResultRow[],
+  anchor?: ReferenceEventChainAnchor
 ): ReferenceEventChainVerification {
   let previousHash = GENESIS_EVENT_HASH;
+  let anchorMatched = anchor?.eventCount === 0 && anchor.headHash === GENESIS_EVENT_HASH;
+  let count = 0;
   for (const row of rows) {
     const event = camelizeRow<ReferenceLifecycleEventRecord>(row);
     const expected = createHash("sha256")
@@ -1120,15 +1223,19 @@ function verifyLifecycleEventRows(
         eventCount: rows.length,
         headHash: previousHash,
         invalidSequence: Number(event.sequence),
+        ...(anchor ? { anchorMatched: false } : {}),
       };
     }
     previousHash = event.eventHash;
+    count += 1;
+    if (anchor?.eventCount === count) anchorMatched = previousHash === anchor.headHash;
   }
   return {
-    valid: true,
+    valid: !anchor || anchorMatched,
     eventCount: rows.length,
     headHash: previousHash,
     invalidSequence: null,
+    ...(anchor ? { anchorMatched } : {}),
   };
 }
 
@@ -1137,7 +1244,7 @@ function postgresError(error: unknown, fallback: string): never {
     if (error.code === "23505") {
       throw new ReferenceLifecycleConflictError(fallback);
     }
-    if (error.code === "23503" || error.code === "23514") {
+    if (error.code === "23503" || error.code === "23514" || error.code === "22P02") {
       throw new ReferenceLifecycleValidationError(fallback);
     }
   }
@@ -1371,7 +1478,12 @@ export class PostgresReferenceLifecycle {
   private async transaction<T>(operation: (client: PoolClient) => Promise<T>) {
     const client = await this.pool.connect();
     try {
-      await client.query("BEGIN");
+      // The event ledger already serializes commit-time writers. Acquire its
+      // lock before any mutable lifecycle read/row lock, with a fresh snapshot
+      // after waiting even when the supplied pool defaults to repeatable read.
+      await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+      await client.query("SET LOCAL TIME ZONE 'UTC'");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('t2k_reference.lifecycle_events'))");
       const result = await operation(client);
       await client.query("COMMIT");
       return result;
@@ -1387,6 +1499,7 @@ export class PostgresReferenceLifecycle {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      await client.query("SET LOCAL TIME ZONE 'UTC'");
       const result = await operation(client);
       await client.query("COMMIT");
       return result;
@@ -1471,6 +1584,7 @@ export class PostgresReferenceLifecycle {
       operation
     );
     const byId = new Map(allHoldouts.map((row) => [row.id, row]));
+    let passingCurrentReplay = false;
     for (const evaluation of bound) {
       const holdout = evaluation.holdout_episode_ids.map((id) => byId.get(id)!);
       const { evidenceHash, ...metrics } = evaluation.metrics;
@@ -1483,6 +1597,34 @@ export class PostgresReferenceLifecycle {
           `${operation} requires the same replay evidence that was evaluated.`
         );
       }
+      // The stored result and its (unkeyed) hash can predate an evaluator fix,
+      // or be rewritten together by a database actor. Re-execute the bound
+      // held-out facts under the current evaluator before a passing result can
+      // authorize promotion, staged deployment, or reactivation.
+      if (evaluation.lifecycle_status === "passed") {
+        const replay = evaluateReferenceReplay({
+          candidateSpecification: candidate.proposed_specification,
+          baselineSpecification: candidate.baseline_specification,
+          episodes: holdout.map((row) => ({
+            episodeId: row.id, state: row.state_snapshot, loggedAction: row.logged_action,
+            scalarReward: row.evaluation_reward, learningMode: row.learning_mode,
+            behaviorProbability: row.behavior_probability,
+            guardrailViolation: row.lifecycle_status === "guardrail_violation",
+          })),
+        });
+        const { changedActionSupport: _support, ...legacyMetrics } = replay;
+        // Allow a genuinely supported prior receipt with identical legacy
+        // metrics, but not a prior pass caused by missing changed-action support.
+        const expected = Object.hasOwn(metrics, "changedActionSupport") ? replay : legacyMetrics;
+        if (replay.status === "passed" && replay.statisticallyWeak === false && semanticHash(expected) === semanticHash(metrics)) {
+          passingCurrentReplay = true;
+        }
+      }
+    }
+    if (!passingCurrentReplay) {
+      throw new ReferenceLifecycleConflictError(
+        `${operation} requires a passing evaluation verified against the current replay evaluator and changed-action support; re-evaluate before promotion or deployment.`
+      );
     }
     return evaluations.rows;
   }
@@ -1515,6 +1657,7 @@ export class PostgresReferenceLifecycle {
         versionId
       );
     }
+    await requireFrozenPolicy(client, versionId);
   }
 
   private async lockReconciliationIdempotency(
@@ -1538,6 +1681,7 @@ export class PostgresReferenceLifecycle {
     }
   ) {
     const actor = requireActor(input.actor);
+    const payload = immutableJsonObjectSnapshot(input.payload ?? {}, "event payload");
     await client.query(
       "SELECT pg_advisory_xact_lock(hashtext('t2k_reference.lifecycle_events'))"
     );
@@ -1550,7 +1694,6 @@ export class PostgresReferenceLifecycle {
     const previousHash = previous.rows[0]?.event_hash ?? GENESIS_EVENT_HASH;
     const id = randomUUID();
     const createdAt = new Date().toISOString();
-    const payload = input.payload ?? {};
     const eventBody = {
       id,
       eventType: input.eventType,
@@ -1595,6 +1738,10 @@ export class PostgresReferenceLifecycle {
     actorInput: ReferenceLifecycleActor
   ) {
     const actor = requireActor(actorInput);
+    const policyKey = requireText(input.policyKey, "policyKey");
+    const label = requireText(input.label, "label");
+    const description = input.description?.trim() ?? "";
+    const decisionType = requireText(input.decisionType, "decisionType");
     return this.transaction(async (client) => {
       const id = randomUUID();
       try {
@@ -1606,10 +1753,10 @@ export class PostgresReferenceLifecycle {
            RETURNING *`,
           [
             id,
-            requireText(input.policyKey, "policyKey"),
-            requireText(input.label, "label"),
-            input.description?.trim() ?? "",
-            requireText(input.decisionType, "decisionType"),
+            policyKey,
+            label,
+            description,
+            decisionType,
             actor.actorType,
             actor.actorId,
           ]
@@ -1619,7 +1766,7 @@ export class PostgresReferenceLifecycle {
           objectType: "reasoning_policy",
           objectId: id,
           actor,
-          payload: { policyKey: input.policyKey, decisionType: input.decisionType },
+          payload: { policyKey, decisionType },
         });
         return camelizeRow<ReferencePolicyRecord>(result.rows[0]!);
       } catch (error) {
@@ -1648,12 +1795,16 @@ export class PostgresReferenceLifecycle {
         "policyVersion must be a semantic version."
       );
     }
-    const specification = requireObject(input.specification, "specification");
+    const specification = immutableJsonObjectSnapshot(input.specification, "specification");
     parseReferencePolicySpecification(specification);
     if (!Array.isArray(input.rewardSpec) || input.rewardSpec.length === 0) {
       throw new ReferenceLifecycleValidationError("rewardSpec is required.");
     }
-    evaluateReferenceReward({ rewardSpec: input.rewardSpec, observations: [] });
+    const rewardSpec = JSON.parse(json(input.rewardSpec)) as RewardDimensionSpec[];
+    const learningMode = input.learningMode;
+    const parentVersionId = input.parentVersionId == null ? null : requireUuid(input.parentVersionId, "parentVersionId");
+    const rationale = requireText(input.rationale, "rationale");
+    evaluateReferenceReward({ rewardSpec, observations: [] });
     return this.transaction(async (client) => {
       const policy = await one<{ id: string }>(
         client,
@@ -1664,7 +1815,7 @@ export class PostgresReferenceLifecycle {
         "Reasoning policy not found."
       );
       let parentContentHash: string | null = null;
-      if (input.parentVersionId) {
+      if (parentVersionId) {
         const parent = await one<{
           content_hash: string;
           policy_version: string;
@@ -1673,7 +1824,7 @@ export class PostgresReferenceLifecycle {
           `SELECT content_hash, policy_version
            FROM t2k_reference.reasoning_policy_versions
            WHERE id = $1 AND policy_id = $2`,
-          [input.parentVersionId, policy.id],
+          [parentVersionId, policy.id],
           "parentVersionId does not belong to this policy."
         );
         if (compareSemanticVersions(version, parent.policy_version) <= 0) {
@@ -1681,15 +1832,16 @@ export class PostgresReferenceLifecycle {
             "A child policy version must be greater than its parent version."
           );
         }
+        await requireFrozenPolicy(client, parentVersionId);
         parentContentHash = parent.content_hash;
       }
       const id = randomUUID();
       const contentHash = semanticHash({
         policyKey: normalizedPolicyKey,
         policyVersion: version,
-        learningMode: input.learningMode,
+        learningMode,
         specification,
-        rewardSpec: input.rewardSpec,
+        rewardSpec,
         parentContentHash,
       });
       try {
@@ -1704,12 +1856,12 @@ export class PostgresReferenceLifecycle {
             id,
             policy.id,
             version,
-            input.learningMode,
+            learningMode,
             json(specification),
-            json(input.rewardSpec),
+            json(rewardSpec),
             contentHash,
-            input.parentVersionId ?? null,
-            requireText(input.rationale, "rationale"),
+            parentVersionId,
+            rationale,
             actor.actorType,
             actor.actorId,
           ]
@@ -1751,6 +1903,7 @@ export class PostgresReferenceLifecycle {
         [requireText(policyKey, "policyKey"), requireText(policyVersion, "policyVersion")],
         "Policy version not found."
       );
+      await requireFrozenPolicy(client, row.id);
       if (row.lifecycle_status !== "draft") {
         throw new ReferenceLifecycleConflictError(
           "Only a draft policy version can be accepted."
@@ -1800,18 +1953,24 @@ export class PostgresReferenceLifecycle {
         [requireText(policyKey, "policyKey")],
         "Reasoning policy not found."
       );
-      const version = await one<{ id: string; lifecycle_status: string }>(
+      const version = await one<{ id: string; lifecycle_status: string; deployed_at: Date | null }>(
         client,
-        `SELECT id, lifecycle_status
+        `SELECT id, lifecycle_status, deployed_at
          FROM t2k_reference.reasoning_policy_versions
          WHERE policy_id = $1 AND policy_version = $2
          FOR UPDATE`,
         [policy.id, requireText(policyVersion, "policyVersion")],
         "Policy version not found."
       );
+      await requireFrozenPolicy(client, version.id);
       if (version.lifecycle_status !== "accepted") {
         throw new ReferenceLifecycleConflictError(
           "Only an accepted policy version can be deployed."
+        );
+      }
+      if (version.deployed_at !== null) {
+        throw new ReferenceLifecycleConflictError(
+          "A previously deployed version cannot be directly redeployed; use the governed rollback path or a newly accepted version."
         );
       }
       await this.requireReactivationEvidence(client, version.id, "Candidate redeployment");
@@ -1854,7 +2013,7 @@ export class PostgresReferenceLifecycle {
          row_to_json(versions.*) AS version
        FROM t2k_reference.reasoning_policies AS policies
        INNER JOIN t2k_reference.reasoning_policy_versions AS versions
-         ON versions.id = policies.active_version_id
+         ON versions.id = policies.active_version_id AND versions.policy_id = policies.id
        WHERE policies.decision_type = $1 AND policies.lifecycle_status = 'active'
        LIMIT 1`,
       [requireText(decisionType, "decisionType")]
@@ -1881,9 +2040,18 @@ export class PostgresReferenceLifecycle {
   ) {
     const actor = requireActor(actorInput);
     const decisionType = requireText(input.decisionType, "decisionType");
-    const stateSnapshot = requireObject(input.stateSnapshot, "stateSnapshot");
-    const objective = requireObject(input.objective, "objective");
-    const learningContract = requireLearningContract(input.learningContract);
+    const contextKey = requireText(input.contextKey, "contextKey");
+    const question = requireText(input.question, "question");
+    const rawState = requireObject(input.stateSnapshot, "stateSnapshot");
+    const rawContract = requireLearningContract(input.learningContract);
+    // Check original own-property paths before JSON serialization and again on
+    // the immutable snapshot used for both persisted evidence and validation.
+    assertStateContract(rawState, rawContract.stateSchema);
+    const stateSnapshot = immutableJsonObjectSnapshot(rawState, "stateSnapshot");
+    const objective = immutableJsonObjectSnapshot(input.objective, "objective");
+    const learningContract = requireLearningContract(JSON.parse(json(rawContract)));
+    const constraints = JSON.parse(json(input.constraints ?? [])) as JsonValue[];
+    const requiredAuthority = immutableJsonObjectSnapshot(input.requiredAuthority ?? {}, "requiredAuthority");
     return this.transaction(async (client) => {
       const active = await one<{
         policy_id: string;
@@ -1900,7 +2068,7 @@ export class PostgresReferenceLifecycle {
                 versions.learning_mode, versions.reward_spec
          FROM t2k_reference.reasoning_policies AS policies
          INNER JOIN t2k_reference.reasoning_policy_versions AS versions
-           ON versions.id = policies.active_version_id
+           ON versions.id = policies.active_version_id AND versions.policy_id = policies.id
          WHERE policies.decision_type = $1
            AND policies.lifecycle_status = 'active'
            AND versions.lifecycle_status = 'deployed'
@@ -1908,6 +2076,7 @@ export class PostgresReferenceLifecycle {
         [decisionType],
         "No deployed policy exists for this decisionType."
       );
+      await requireFrozenPolicy(client, active.policy_version_id);
       if (learningContract.mode !== active.learning_mode) {
         throw new ReferenceLifecycleValidationError(
           "Decision Context learning mode must match the deployed policy version."
@@ -1937,12 +2106,9 @@ export class PostgresReferenceLifecycle {
         }
       }
       const id = randomUUID();
-      const contextKey = requireText(input.contextKey, "contextKey");
-      const constraints = input.constraints ?? [];
-      const requiredAuthority = input.requiredAuthority ?? {};
       const contextHash = semanticHash({
         contextKey,
-        question: input.question,
+        question,
         decisionType,
         stateSnapshot,
         objective,
@@ -1968,7 +2134,7 @@ export class PostgresReferenceLifecycle {
           [
             id,
             contextKey,
-            requireText(input.question, "question"),
+            question,
             decisionType,
             json(stateSnapshot),
             json(objective),
@@ -2032,18 +2198,22 @@ export class PostgresReferenceLifecycle {
         [requireText(contextKey, "contextKey")],
         "Decision Context not found."
       );
+      const frozen = await requireFrozenContext(client, context.id);
+      if (frozen.policy.lifecycleStatus === "rolled_back") {
+        throw new ReferenceLifecycleConflictError("A rolled-back policy cannot issue new recommendations; create a new context.");
+      }
       const proposedAction = evaluateReferencePolicy(
-        context.specification,
-        context.state_snapshot
+        frozen.policy.specification,
+        frozen.context.stateSnapshot
       );
-      const allowed = allowedActions(context.learning_contract.actionSchema);
+      const allowed = allowedActions(frozen.context.learningContract.actionSchema);
       if (allowed && !allowed.includes(proposedAction)) {
         throw new ReferenceLifecycleConflictError(
           "The frozen policy produced an action outside the frozen learning contract."
         );
       }
       const id = randomUUID();
-      const mode = context.learning_contract.mode;
+      const mode = frozen.context.learningContract.mode;
       const behaviorProbability = requireProbability(
         Object.hasOwn(input, "behaviorProbability") ? input.behaviorProbability : undefined,
         mode
@@ -2060,13 +2230,13 @@ export class PostgresReferenceLifecycle {
             id,
             context.id,
             requireText(input.recommendationKey, "recommendationKey"),
-            context.policy_version_id,
+            frozen.policy.id,
             proposedAction,
             behaviorProbability,
             input.rationale?.trim() || "Computed by the deployed T2K reference policy.",
             json({
               ...(input.reasoningTrace ?? {}),
-              policyContentHash: context.policy_content_hash,
+              policyContentHash: frozen.policy.contentHash,
               // An old default of 1 is otherwise indistinguishable from an explicit 1.
               ...(requiresProbability(mode) ? { loggedProbabilityFor: id } : {}),
             }),
@@ -2081,7 +2251,7 @@ export class PostgresReferenceLifecycle {
           actor,
           payload: {
             decisionContextId: context.id,
-            policyVersionId: context.policy_version_id,
+            policyVersionId: frozen.policy.id,
             proposedAction,
             behaviorProbability,
           },
@@ -2099,20 +2269,35 @@ export class PostgresReferenceLifecycle {
     actorInput: ReferenceLifecycleActor
   ) {
     const actor = requireHuman(actorInput, "Decision authorization");
+    if (input.conditions !== undefined && !Array.isArray(input.conditions)) {
+      throw new ReferenceLifecycleValidationError("Authorization conditions must be an array.");
+    }
+    const conditions = JSON.parse(json(input.conditions ?? [])) as JsonValue[];
+
     return this.transaction(async (client) => {
       const recommendation = await one<{
         id: string;
         proposed_action: string;
+        decision_context_id: string;
+        policy_version_id: string;
         proposed_by_actor_id: string;
       }>(
         client,
-        `SELECT id, proposed_action, proposed_by_actor_id
+        `SELECT id, proposed_action, proposed_by_actor_id, decision_context_id, policy_version_id
          FROM t2k_reference.recommendations
          WHERE id = $1
          FOR UPDATE`,
-        [requireText(recommendationId, "recommendationId")],
+        [requireUuid(recommendationId, "recommendationId")],
         "Recommendation not found."
       );
+      const frozen = await requireFrozenContext(client, recommendation.decision_context_id);
+      if (frozen.policy.lifecycleStatus === "rolled_back") {
+        throw new ReferenceLifecycleConflictError("A rolled-back policy cannot authorize new decisions.");
+      }
+      if (recommendation.policy_version_id !== frozen.policy.id ||
+          recommendation.proposed_action !== evaluateReferencePolicy(frozen.policy.specification, frozen.context.stateSnapshot)) {
+        throw new ReferenceLifecycleConflictError("Recommendation no longer matches its frozen Decision Context.");
+      }
       requireDifferentActor(
         actor.actorId,
         recommendation.proposed_by_actor_id,
@@ -2131,7 +2316,7 @@ export class PostgresReferenceLifecycle {
             recommendation.id,
             recommendation.proposed_action,
             requireText(input.rationale, "rationale"),
-            json(input.conditions ?? []),
+            json(conditions),
             actor.actorId,
           ]
         );
@@ -2171,11 +2356,13 @@ export class PostgresReferenceLifecycle {
         learning_contract: DecisionLearningContract;
         learning_mode: DecisionLearningMode;
         authorization_id: string;
+        authorization_conditions: JsonValue[];
       }>(
         client,
         `SELECT contexts.id AS context_id, contexts.policy_version_id,
                 contexts.state_snapshot, contexts.learning_contract,
-                versions.learning_mode, authorizations.id AS authorization_id
+                versions.learning_mode, authorizations.id AS authorization_id,
+                authorizations.conditions AS authorization_conditions
          FROM t2k_reference.decision_contexts AS contexts
          INNER JOIN t2k_reference.reasoning_policy_versions AS versions
            ON versions.id = contexts.policy_version_id
@@ -2186,13 +2373,26 @@ export class PostgresReferenceLifecycle {
          WHERE contexts.context_key = $1 AND authorizations.id = $2`,
         [
           requireText(input.contextKey, "contextKey"),
-          requireText(input.authorizedDecisionId, "authorizedDecisionId"),
+          requireUuid(input.authorizedDecisionId, "authorizedDecisionId"),
         ],
         "The Decision Context and authorization binding was not found."
       );
+      const frozen = await requireFrozenContext(client, binding.context_id);
+      if (frozen.policy.lifecycleStatus === "rolled_back") {
+        throw new ReferenceLifecycleConflictError("A rolled-back policy cannot open new episodes.");
+      }
+      if (input.externalEffect === false && (!Array.isArray(binding.authorization_conditions) || !binding.authorization_conditions.some(
+        condition => condition && typeof condition === "object" && !Array.isArray(condition) &&
+          condition.executionEffect === "internal"
+      ))) {
+        throw new ReferenceLifecycleValidationError("An internal-only episode requires an explicit human authorization condition { executionEffect: 'internal' }.");
+      }
+      if (input.externalEffect !== undefined && typeof input.externalEffect !== "boolean") {
+        throw new ReferenceLifecycleValidationError("externalEffect must be a boolean.");
+      }
       if (
-        input.policyVersionId &&
-        input.policyVersionId !== binding.policy_version_id
+        input.policyVersionId !== undefined &&
+        requireUuid(input.policyVersionId, "policyVersionId") !== frozen.policy.id
       ) {
         throw new ReferenceLifecycleConflictError(
           "policyVersionId does not match the immutable Decision Context binding."
@@ -2212,10 +2412,10 @@ export class PostgresReferenceLifecycle {
             requireText(input.episodeKey, "episodeKey"),
             binding.context_id,
             binding.authorization_id,
-            binding.policy_version_id,
-            binding.learning_mode,
-            json(binding.state_snapshot),
-            json(binding.learning_contract),
+            frozen.policy.id,
+            frozen.policy.learningMode,
+            json(frozen.context.stateSnapshot),
+            json(frozen.context.learningContract),
             input.externalEffect ?? true,
             actor.actorType,
             actor.actorId,
@@ -2228,7 +2428,7 @@ export class PostgresReferenceLifecycle {
           actor,
           payload: {
             contextId: binding.context_id,
-            policyVersionId: binding.policy_version_id,
+            policyVersionId: frozen.policy.id,
             authorizationId: binding.authorization_id,
           },
         });
@@ -2258,7 +2458,7 @@ export class PostgresReferenceLifecycle {
     actorInput: ReferenceLifecycleActor
   ) {
     const actor = requireActor(actorInput);
-    const episodeKey = requireText(episodeId, "episodeId");
+    const episodeKey = requireUuid(episodeId, "episodeId");
     const receiptKey = requireText(input.receiptKey, "receiptKey");
     const idempotencyKey = requireText(input.idempotencyKey, "idempotencyKey");
     const connectorRef = requireText(input.connectorRef, "connectorRef");
@@ -2289,7 +2489,7 @@ export class PostgresReferenceLifecycle {
       input.rollbackContract ?? {},
       "rollbackContract"
     );
-    const receivedAt = input.receivedAt
+    const receivedAt = input.receivedAt !== undefined
       ? requireTimestamp(input.receivedAt, "receivedAt")
       : null;
     return this.transaction(async (client) => {
@@ -2344,9 +2544,7 @@ export class PostgresReferenceLifecycle {
       const existing = existingResult.rows[0];
       if (existing) {
         const existingReceivedAt =
-          existing.received_at instanceof Date
-            ? existing.received_at.toISOString()
-            : new Date(existing.received_at).toISOString();
+          databaseTimestampIso(existing.received_at);
         const expectedBody = {
           decisionEpisodeId: episode.id,
           receiptKey,
@@ -2396,7 +2594,6 @@ export class PostgresReferenceLifecycle {
         );
       }
       if (
-        episode.external_effect &&
         Object.keys(rollbackContract).length === 0
       ) {
         throw new ReferenceLifecycleValidationError(
@@ -2452,6 +2649,63 @@ export class PostgresReferenceLifecycle {
     });
   }
 
+  /**
+   * Record independent human resolution of an unresolved original receipt.
+   * Original receipt, hashes and delivery idempotency remain immutable.
+   */
+  async settleExecutionReceipt(
+    receiptId: string,
+    input: { outcome: "succeeded" | "failed"; evidence: JsonObject; rationale: string },
+    actorInput: ReferenceLifecycleActor
+  ) {
+    const actor = requireHuman(actorInput, "Execution receipt settlement");
+    const id = requireUuid(receiptId, "receiptId");
+    const evidence = immutableJsonObjectSnapshot(input.evidence, "settlement evidence");
+    const rationale = requireText(input.rationale, "rationale");
+    const outcome = input.outcome;
+    if (!["succeeded", "failed"].includes(outcome) || Object.keys(evidence).length === 0) {
+      throw new ReferenceLifecycleValidationError("Settlement requires a terminal outcome and nonempty independent evidence.");
+    }
+    return this.transaction(async client => {
+      const receipt = await one<{
+        decision_episode_id: string; outcome: string; reconciliation_status: string;
+        recorded_by_actor_id: string; lifecycle_status: string;
+      }>(client, `SELECT receipts.*, episodes.lifecycle_status
+        FROM t2k_reference.execution_receipts receipts
+        JOIN t2k_reference.decision_episodes episodes ON episodes.id = receipts.decision_episode_id
+        WHERE receipts.id = $1 FOR UPDATE OF episodes`, [id], "Execution receipt not found.");
+      requireDifferentActor(actor.actorId, receipt.recorded_by_actor_id,
+        "The original receipt recorder cannot settle the same receipt.");
+      const prior = await client.query("SELECT * FROM t2k_reference.execution_receipt_settlements WHERE receipt_id = $1", [id]);
+      if (prior.rows[0]) {
+        const row = prior.rows[0];
+        if (row.outcome !== outcome || row.settled_by_actor_id !== actor.actorId ||
+          row.rationale !== rationale || semanticHash(row.evidence) !== semanticHash(evidence)) {
+          throw new ReferenceLifecycleConflictError("The execution receipt already has a different immutable settlement.");
+        }
+        return camelizeRow<ReferenceExecutionReceiptSettlementRecord>(row);
+      }
+      if (receipt.lifecycle_status !== "open" ||
+        (receipt.outcome !== "unknown" && receipt.reconciliation_status === "reconciled")) {
+        throw new ReferenceLifecycleConflictError("Only an unresolved receipt in an open episode can be settled.");
+      }
+      const result = await client.query(`INSERT INTO t2k_reference.execution_receipt_settlements
+        (receipt_id, outcome, evidence, rationale, settled_by_actor_id)
+        VALUES ($1,$2,$3,$4,$5) RETURNING *`, [id,outcome,json(evidence),rationale,actor.actorId]);
+      await this.appendEvent(client, { eventType:"execution_receipt_settled", objectType:"execution_receipt",
+        objectId:id, actor, payload:{ outcome, evidence, rationale } });
+      return camelizeRow<ReferenceExecutionReceiptSettlementRecord>(result.rows[0]!);
+    });
+  }
+
+  async getExecutionReceiptSettlement(receiptId: string): Promise<ReferenceExecutionReceiptSettlementRecord | null> {
+    const result = await this.pool.query(
+      "SELECT * FROM t2k_reference.execution_receipt_settlements WHERE receipt_id = $1",
+      [requireUuid(receiptId, "receiptId")]
+    );
+    return result.rows[0] ? camelizeRow<ReferenceExecutionReceiptSettlementRecord>(result.rows[0]) : null;
+  }
+
   async recordObservation(
     episodeId: string,
     input: {
@@ -2468,7 +2722,7 @@ export class PostgresReferenceLifecycle {
     actorInput: ReferenceLifecycleActor
   ) {
     const actor = requireActor(actorInput);
-    const episodeKey = requireText(episodeId, "episodeId");
+    const episodeKey = requireUuid(episodeId, "episodeId");
     const measureRef = requireText(input.measureRef, "measureRef");
     const observationWindow = requireText(
       input.observationWindow,
@@ -2583,9 +2837,7 @@ export class PostgresReferenceLifecycle {
           recordedByActorType: existing.recorded_by_actor_type,
           recordedByActorId: existing.recorded_by_actor_id,
           observedAt:
-            existing.observed_at instanceof Date
-              ? existing.observed_at.toISOString()
-              : new Date(existing.observed_at).toISOString(),
+            databaseTimestampIso(existing.observed_at),
         };
         if (semanticHash(existingBody) === semanticHash(expectedBody)) {
           return camelizeRow<ReferenceObservationRecord>(existing);
@@ -2649,7 +2901,7 @@ export class PostgresReferenceLifecycle {
          FROM t2k_reference.decision_episodes
          WHERE id = $1
          FOR UPDATE`,
-        [requireText(episodeId, "episodeId")],
+        [requireUuid(episodeId, "episodeId")],
         "Decision Episode not found."
       );
       if (episode.lifecycle_status !== "open") {
@@ -2739,7 +2991,7 @@ export class PostgresReferenceLifecycle {
          FROM t2k_reference.decision_episodes
          WHERE id = $1
          FOR UPDATE`,
-        [requireText(episodeId, "episodeId")],
+        [requireUuid(episodeId, "episodeId")],
         "Decision Episode not found."
       );
       if (episode.lifecycle_status !== "open") {
@@ -2747,18 +2999,21 @@ export class PostgresReferenceLifecycle {
           "Only an open episode can be closed."
         );
       }
-      if (episode.external_effect) {
+      {
         const receipts = await client.query<{
           outcome: string;
           reconciliation_status: string;
         }>(
-          `SELECT outcome, reconciliation_status
-           FROM t2k_reference.execution_receipts
-           WHERE decision_episode_id = $1`,
+          `SELECT COALESCE(settlements.outcome, receipts.outcome) AS outcome,
+                  CASE WHEN settlements.receipt_id IS NOT NULL THEN 'reconciled'
+                       ELSE receipts.reconciliation_status END AS reconciliation_status
+           FROM t2k_reference.execution_receipts receipts
+           LEFT JOIN t2k_reference.execution_receipt_settlements settlements ON settlements.receipt_id = receipts.id
+           WHERE receipts.decision_episode_id = $1`,
           [episode.id]
         );
         if (
-          !receipts.rows.some(
+          episode.external_effect && !receipts.rows.some(
             (receipt) =>
               receipt.outcome === "succeeded" &&
               receipt.reconciliation_status === "reconciled"
@@ -2903,7 +3158,7 @@ export class PostgresReferenceLifecycle {
          WHERE policies.policy_key = $1 AND versions.id = $2`,
         [
           requireText(input.policyKey, "policyKey"),
-          requireText(input.sourcePolicyVersionId, "sourcePolicyVersionId"),
+          requireUuid(input.sourcePolicyVersionId, "sourcePolicyVersionId"),
         ],
         "Source policy version not found."
       );
@@ -2995,7 +3250,7 @@ export class PostgresReferenceLifecycle {
            ON versions.id = candidates.source_policy_version_id
          WHERE candidates.id = $1 AND candidates.lifecycle_status = 'proposed'
          FOR UPDATE OF candidates`,
-        [requireText(candidateId, "candidateId")],
+        [requireUuid(candidateId, "candidateId")],
         "Proposed learning candidate not found."
       );
       requireDifferentActor(
@@ -3104,7 +3359,7 @@ export class PostgresReferenceLifecycle {
            ON policies.id = candidates.policy_id
          WHERE candidates.id = $1
          FOR UPDATE OF candidates`,
-        [requireText(candidateId, "candidateId")],
+        [requireUuid(candidateId, "candidateId")],
         "Learning candidate not found."
       );
       if (candidate.lifecycle_status !== "proposed") {
@@ -3143,6 +3398,7 @@ export class PostgresReferenceLifecycle {
           "The candidate is stale because its source is no longer the active policy."
         );
       }
+      await requireFrozenPolicy(client, candidate.source_policy_version_id);
       const deploy = input.deploy ?? true;
       const versionId = randomUUID();
       const contentHash = semanticHash({
@@ -3282,7 +3538,7 @@ export class PostgresReferenceLifecycle {
            ON policies.id = versions.policy_id
          WHERE promotions.id = $1
          FOR UPDATE OF promotions, versions, policies`,
-        [requireText(promotionId, "promotionId")],
+        [requireUuid(promotionId, "promotionId")],
         "Policy promotion not found."
       );
       if (
@@ -3304,6 +3560,8 @@ export class PostgresReferenceLifecycle {
         "Staged promotion deployment",
         promotion.promoted_policy_version_id
       );
+      await requireFrozenPolicy(client, promotion.promoted_policy_version_id);
+      await requireFrozenPolicy(client, promotion.previous_active_version_id);
       await client.query(
         `UPDATE t2k_reference.reasoning_policy_versions
          SET lifecycle_status = 'accepted'
@@ -3375,7 +3633,7 @@ export class PostgresReferenceLifecycle {
           AND previous.policy_id = policies.id
          WHERE promotions.id = $1
          FOR UPDATE OF promotions, policies, previous`,
-        [requireText(promotionId, "promotionId")],
+        [requireUuid(promotionId, "promotionId")],
         "Policy promotion not found."
       );
       if (promotion.lifecycle_status !== "deployed") {
@@ -4757,15 +5015,62 @@ export class PostgresReferenceLifecycle {
     });
   }
 
-  async verifyEventChain(): Promise<ReferenceEventChainVerification> {
+  async verifyEventChain(anchor?: ReferenceEventChainAnchor): Promise<ReferenceEventChainVerification> {
+    if (anchor && (!Number.isSafeInteger(anchor.eventCount) || anchor.eventCount < 0 ||
+      !/^[0-9a-f]{64}$/.test(anchor.headHash))) {
+      throw new ReferenceLifecycleValidationError("Event chain anchor requires a nonnegative eventCount and lowercase SHA-256 headHash.");
+    }
+    const anchorSnapshot = anchor ? { eventCount: anchor.eventCount, headHash: anchor.headHash } : undefined;
     const result = await this.pool.query(
-      `SELECT * FROM t2k_reference.lifecycle_events ORDER BY sequence ASC`
+      `SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+         FROM t2k_reference.lifecycle_events ORDER BY sequence ASC`
     );
-    return verifyLifecycleEventRows(result.rows);
+    return verifyLifecycleEventRows(result.rows, anchorSnapshot);
   }
 
-  async snapshot(): Promise<ReferenceLifecycleSnapshot> {
+  /** Recompute stored bindings from one consistent application database snapshot. */
+  async verifyFrozenArtifacts(): Promise<ReferenceFrozenArtifactVerification> {
     return this.repeatableRead(async (client) => {
+      const [versions, contexts] = [await client.query(FROZEN_POLICY_SELECT), await client.query("SELECT * FROM t2k_reference.decision_contexts")];
+      const policies = new Map(versions.rows.map(row => { const version = camelizeRow<FrozenPolicyRow>(row); return [version.id, version] as const; }));
+      const invalidPolicyVersionIds = [...policies.values()].filter(policy => !policyBindingValid(policy)).map(policy => policy.id).sort(compareCanonicalStrings);
+      const invalidPolicies = new Set(invalidPolicyVersionIds);
+      const invalidContextIds = contexts.rows.map(row => camelizeRow<ReferenceDecisionContextRecord>(row)).filter(context => {
+        const policy = policies.get(context.policyVersionId);
+        return !policy || invalidPolicies.has(policy.id) || !contextBindingValid(context, policy);
+      }).map(context => context.id).sort(compareCanonicalStrings);
+      return { valid: invalidPolicyVersionIds.length === 0 && invalidContextIds.length === 0,
+        policyVersionCount: policies.size, contextCount: contexts.rows.length, invalidPolicyVersionIds, invalidContextIds };
+    });
+  }
+
+  async snapshot(limits?: { maxRows: number; maxBytes: number }): Promise<ReferenceLifecycleSnapshot> {
+    const bound = limits ? { ...limits } : undefined;
+    if (bound && (!Number.isSafeInteger(bound.maxRows) || bound.maxRows < 1 ||
+        !Number.isSafeInteger(bound.maxBytes) || bound.maxBytes < 1)) {
+      throw new ReferenceLifecycleValidationError("Snapshot limits must be positive safe integers.");
+    }
+    const tooLarge = () => new ReferenceLifecycleValidationError(
+      "Lifecycle snapshot exceeds configured row or byte limits; no partial snapshot is returned. Use get_active_policy for a specific decision type or query a dedicated scoped reference database with an authorized application."
+    );
+    return this.repeatableRead(async (client) => {
+      if (bound) {
+        // Count all rows the snapshot might materialize, including source
+        // observations and assessments needed for reward aggregate verification.
+        // Fixed table names, same repeatable-read snapshot, bounded scans.
+        const tables = ["reasoning_policies","reasoning_policy_versions","decision_contexts","decision_episodes",
+          "learning_candidates","policy_evaluations","policy_promotions","episode_observations",
+          "reward_assessments","lifecycle_events"] as const;
+        let rows = 0, bytes = 0;
+        for (const table of tables) {
+          const result = await client.query<{row_count:string;byte_count:string}>(
+            `SELECT count(*)::text AS row_count, COALESCE(sum(octet_length(row_to_json(bounded)::text)),0)::text AS byte_count
+             FROM (SELECT * FROM t2k_reference.${table} LIMIT $1) AS bounded`, [bound.maxRows-rows+1]);
+          rows += Number(result.rows[0]!.row_count);
+          bytes += Number(result.rows[0]!.byte_count);
+          if (rows > bound.maxRows || bytes > bound.maxBytes) throw tooLarge();
+        }
+      }
       const policies = await client.query(
         "SELECT * FROM t2k_reference.reasoning_policies ORDER BY created_at"
       );
@@ -4820,9 +5125,10 @@ export class PostgresReferenceLifecycle {
            AND assessments.observation_set_hash IS NOT NULL`
       );
       const eventRows = await client.query(
-        `SELECT * FROM t2k_reference.lifecycle_events ORDER BY sequence ASC`
+        `SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+         FROM t2k_reference.lifecycle_events ORDER BY sequence ASC`
       );
-      return {
+      const snapshot = {
         schemaVersion: REFERENCE_LIFECYCLE_SCHEMA_VERSION,
         policies: policies.rows.map((row) =>
           camelizeRow<ReferencePolicyRecord>(row)
@@ -4856,6 +5162,8 @@ export class PostgresReferenceLifecycle {
         ),
         eventChain: verifyLifecycleEventRows(eventRows.rows),
       };
+      if (bound && Buffer.byteLength(JSON.stringify(snapshot,null,2),"utf8") > bound.maxBytes) throw tooLarge();
+      return snapshot;
     });
   }
 }

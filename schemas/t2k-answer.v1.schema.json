@@ -1,0 +1,673 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://t2k.ai/schema/t2k-answer.v1.json",
+  "title": "Experimental T2K portable answer receipt",
+  "description": "Shape only. Exact replay against independently trusted inputs is required for verification.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/graphAnswer"
+    },
+    {
+      "$ref": "#/$defs/owlAnswer"
+    }
+  ],
+  "$defs": {
+    "scope": {
+      "type": "object",
+      "properties": {
+        "questionRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "graphKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asOf": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedSnapshotHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "ontologyHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "runtimeBuildHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "questionRef",
+        "graphKey",
+        "asOf",
+        "expectedSnapshotHash",
+        "ontologyHash",
+        "runtimeBuildHash"
+      ],
+      "additionalProperties": false
+    },
+    "triple": {
+      "type": "object",
+      "properties": {
+        "s": {
+          "type": "string",
+          "minLength": 1
+        },
+        "p": {
+          "type": "string",
+          "minLength": 1
+        },
+        "o": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "s",
+        "p",
+        "o"
+      ],
+      "additionalProperties": false
+    },
+    "owlEvidence": {
+      "type": "object",
+      "properties": {
+        "s": {
+          "type": "string",
+          "minLength": 1
+        },
+        "p": {
+          "type": "string",
+          "minLength": 1
+        },
+        "o": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asserted": {
+          "type": "boolean"
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "derivations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "rule": {
+                "enum": [
+                  "subclass",
+                  "subproperty",
+                  "domain",
+                  "range",
+                  "inverse",
+                  "symmetric",
+                  "transitive",
+                  "propertyChain"
+                ]
+              },
+              "depth": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "premises": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/triple"
+                }
+              },
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/triple"
+                }
+              }
+            },
+            "required": [
+              "rule",
+              "depth",
+              "premises",
+              "schema"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "s",
+        "p",
+        "o",
+        "asserted",
+        "depth",
+        "derivations"
+      ],
+      "additionalProperties": false
+    },
+    "owlResult": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "complete",
+            "needs_review"
+          ]
+        },
+        "fact": {
+          "$ref": "#/$defs/triple"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/owlEvidence"
+          }
+        },
+        "sourceRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assertedStatements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/triple"
+          }
+        },
+        "issue": {
+          "enum": [
+            "not_entailed_in_bounded_profile",
+            null
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "fact",
+        "evidence",
+        "sourceRef",
+        "assertedStatements",
+        "issue"
+      ],
+      "additionalProperties": false
+    },
+    "graphResult": {
+      "type": "object",
+      "properties": {
+        "resultVersion": {
+          "enum": [
+            "t2k.graph-result.v1"
+          ]
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "needs_review"
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "authorization": {
+          "enum": [
+            "not_authorized"
+          ]
+        },
+        "binding": {
+          "type": "object",
+          "properties": {
+            "runtimeVersion": {
+              "type": "string",
+              "minLength": 1
+            },
+            "functionHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "ontologyResolutionHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "graphKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "asOf": {
+              "type": "string",
+              "minLength": 1
+            },
+            "snapshotHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "argumentsHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "runtimeVersion",
+            "functionHash",
+            "ontologyResolutionHash",
+            "graphKey",
+            "asOf",
+            "snapshotHash",
+            "argumentsHash"
+          ],
+          "additionalProperties": false
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "claimId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "revision": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "enum": [
+                  "accepted",
+                  "proposed",
+                  "disputed",
+                  "retracted"
+                ]
+              },
+              "polarity": {
+                "enum": [
+                  "positive",
+                  "negative"
+                ]
+              },
+              "evidence": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "sourceRef": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "locator": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "sourceRef",
+                    "locator"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "claimId",
+              "revision",
+              "status",
+              "polarity",
+              "evidence"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "supportingClaimIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "derivations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "rowHash": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "claimIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "rowHash",
+              "claimIds"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "exclusions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "stepId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "bindings": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "claimIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "stepId",
+              "bindings",
+              "reason",
+              "claimIds"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1
+              },
+              "stepId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "entityId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "predicateRef": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "stepId"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "trace": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "stepId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "operator": {
+                "enum": [
+                  "lookup",
+                  "traverse",
+                  "filter",
+                  "distinct",
+                  "project",
+                  "aggregate"
+                ]
+              },
+              "inputRows": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "outputRows": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "claimIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "outputHash": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "stepId",
+              "operator",
+              "inputRows",
+              "outputRows",
+              "claimIds",
+              "outputHash"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "work": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "resultHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "resultVersion",
+        "status",
+        "value",
+        "authorization",
+        "binding",
+        "evidence",
+        "supportingClaimIds",
+        "derivations",
+        "exclusions",
+        "issues",
+        "trace",
+        "work",
+        "resultHash"
+      ],
+      "additionalProperties": false
+    },
+    "graphAnswer": {
+      "type": "object",
+      "properties": {
+        "answerVersion": {
+          "enum": [
+            "t2k.answer.v1"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "authorization": {
+          "enum": [
+            "not_authorized"
+          ]
+        },
+        "verification": {
+          "enum": [
+            "selected_evidence_replay"
+          ]
+        },
+        "receiptHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "method": {
+          "enum": [
+            "graph_function"
+          ]
+        },
+        "coverage": {
+          "enum": [
+            "complete",
+            "partial"
+          ]
+        },
+        "maxAgeSeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "calculation": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "enum": [
+                    "count",
+                    "sum",
+                    "min",
+                    "max",
+                    "mean"
+                  ]
+                },
+                "unit": {
+                  "enum": [
+                    "count",
+                    null
+                  ]
+                }
+              },
+              "required": [
+                "operation",
+                "unit"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/graphResult"
+        }
+      },
+      "required": [
+        "answerVersion",
+        "scope",
+        "authorization",
+        "verification",
+        "receiptHash",
+        "method",
+        "coverage",
+        "maxAgeSeconds",
+        "calculation",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "owlAnswer": {
+      "type": "object",
+      "properties": {
+        "answerVersion": {
+          "enum": [
+            "t2k.answer.v1"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "authorization": {
+          "enum": [
+            "not_authorized"
+          ]
+        },
+        "verification": {
+          "enum": [
+            "selected_evidence_replay"
+          ]
+        },
+        "receiptHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "method": {
+          "enum": [
+            "owl_fact"
+          ]
+        },
+        "coverage": {
+          "enum": [
+            "unknown"
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/owlResult"
+        }
+      },
+      "required": [
+        "answerVersion",
+        "scope",
+        "authorization",
+        "verification",
+        "receiptHash",
+        "method",
+        "coverage",
+        "result"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

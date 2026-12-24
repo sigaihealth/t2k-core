@@ -62,6 +62,19 @@ export interface ReferencePolicyEstimate {
   guardrailViolations: number;
 }
 
+/** Logged support within a slice with the same baseline→challenger action change.
+ * Pair coverage is empirical overlap, not proof of exchangeability or positivity in every state. */
+export interface ReferenceChangedActionSupport {
+  baselineAction: string;
+  candidateAction: string;
+  episodeCount: number;
+  baselineMatchingEpisodes: number;
+  candidateMatchingEpisodes: number;
+  baselineCoverage: number;
+  candidateCoverage: number;
+  sufficient: boolean;
+}
+
 export interface ReferenceReplayResult {
   method: "inverse_propensity_score";
   sampleSize: number;
@@ -75,6 +88,7 @@ export interface ReferenceReplayResult {
   improvementConfidenceLower: number;
   improvementConfidenceUpper: number;
   actionChanges: number;
+  changedActionSupport: ReferenceChangedActionSupport[];
   status: "passed" | "failed" | "needs_review";
   warnings: string[];
   episodeResults: Array<{
@@ -394,6 +408,42 @@ function estimate(
   };
 }
 
+// The total-policy coverage gate can be satisfied solely by unchanged actions.
+// Evaluate both logged alternatives inside each changed-action pair instead.
+// A minimum of two observed matches per side prevents a single observation
+// from being mistaken for a stable comparison; no statistical sufficiency is claimed.
+function changedActionSupportFor(
+  candidate: string[],
+  baseline: string[],
+  episodes: ReferenceReplayEpisode[],
+  minimumCoverage: number
+): ReferenceChangedActionSupport[] {
+  const slices = new Map<string, ReferenceChangedActionSupport>();
+  for (let i = 0; i < episodes.length; i++) {
+    const candidateAction = candidate[i]!;
+    const baselineAction = baseline[i]!;
+    if (candidateAction === baselineAction) continue;
+    const key = JSON.stringify([baselineAction, candidateAction]);
+    const slice = slices.get(key) ?? {
+      baselineAction, candidateAction, episodeCount: 0,
+      baselineMatchingEpisodes: 0, candidateMatchingEpisodes: 0,
+      baselineCoverage: 0, candidateCoverage: 0, sufficient: false,
+    };
+    slice.episodeCount++;
+    if (episodes[i]!.loggedAction === baselineAction) slice.baselineMatchingEpisodes++;
+    if (episodes[i]!.loggedAction === candidateAction) slice.candidateMatchingEpisodes++;
+    slices.set(key, slice);
+  }
+  return [...slices.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, slice]) => {
+    const baselineCoverage = slice.baselineMatchingEpisodes / slice.episodeCount;
+    const candidateCoverage = slice.candidateMatchingEpisodes / slice.episodeCount;
+    return { ...slice, baselineCoverage, candidateCoverage,
+      sufficient: slice.baselineMatchingEpisodes >= 2 && slice.candidateMatchingEpisodes >= 2 &&
+        baselineCoverage >= minimumCoverage && candidateCoverage >= minimumCoverage,
+    };
+  });
+}
+
 /** Compute a deterministic held-out replay comparison; no caller-supplied verdict is accepted. */
 export function evaluateReferenceReplay(input: {
   candidateSpecification: JsonObject;
@@ -428,6 +478,9 @@ export function evaluateReferenceReplay(input: {
       );
     }
     episodeIdentities.set(episodeId, episodeHash);
+    if (typeof episode.loggedAction !== "string" || !episode.loggedAction.trim() || typeof episode.guardrailViolation !== "boolean") {
+      throw new ReferencePolicyError(`Episode ${episodeId} requires a logged action and explicit guardrail status.`);
+    }
     if (!Number.isFinite(episode.scalarReward)) {
       throw new ReferencePolicyError(
         `Episode ${episode.episodeId} does not have a finite scalar reward.`
@@ -462,7 +515,7 @@ export function evaluateReferenceReplay(input: {
   const baselineActions = episodes.map((episode) =>
     evaluateReferencePolicy(baseline, episode.state)
   );
-  const confidenceZ = candidate.evaluation.confidenceZ;
+  const confidenceZ = Math.max(baseline.evaluation.confidenceZ, candidate.evaluation.confidenceZ);
   const candidateEstimate = estimate(candidateActions, episodes, confidenceZ);
   const baselineEstimate = estimate(baselineActions, episodes, confidenceZ);
   const estimatedImprovement =
@@ -477,12 +530,17 @@ export function evaluateReferenceReplay(input: {
     estimatedImprovement - confidenceZ * improvementStandardError;
   const improvementConfidenceUpper =
     estimatedImprovement + confidenceZ * improvementStandardError;
-  const minimumEpisodes = candidate.evaluation.minimumEpisodes;
-  const minimumCoverage = candidate.evaluation.minimumCoverage;
+  const minimumEpisodes = Math.max(baseline.evaluation.minimumEpisodes, candidate.evaluation.minimumEpisodes);
+  const minimumCoverage = Math.max(baseline.evaluation.minimumCoverage, candidate.evaluation.minimumCoverage);
+  const minimumImprovement = Math.max(baseline.evaluation.minimumImprovement, candidate.evaluation.minimumImprovement);
+  if (minimumEpisodes !== candidate.evaluation.minimumEpisodes || minimumCoverage !== candidate.evaluation.minimumCoverage ||
+      confidenceZ !== candidate.evaluation.confidenceZ || minimumImprovement !== candidate.evaluation.minimumImprovement) {
+    warnings.push(`Baseline evaluation gates cannot be weakened: effective minimumEpisodes=${minimumEpisodes}, minimumCoverage=${minimumCoverage}, confidenceZ=${confidenceZ}, minimumImprovement=${minimumImprovement}.`);
+  }
   const statisticallyWeak = episodes.length < Math.max(minimumEpisodes, 20);
   if (episodes.length < 20) {
     warnings.push(
-      "Fewer than 20 held-out episodes: treat this estimate as directional evidence, not statistical generalization."
+      "Fewer than 20 held-out episodes: treat this estimate as directional evidence, not statistical generalization; this sample cannot authorize promotion."
     );
   }
   const coverageInsufficient =
@@ -493,21 +551,41 @@ export function evaluateReferenceReplay(input: {
       `Replay coverage is below the ${(minimumCoverage * 100).toFixed(0)}% policy threshold; the logged policy does not support promotion.`
     );
   }
+  const changedActionSupport = changedActionSupportFor(
+    candidateActions, baselineActions, episodes, minimumCoverage
+  );
+  const changedSupportInsufficient = changedActionSupport.some((slice) => !slice.sufficient);
+  if (changedSupportInsufficient) {
+    warnings.push(
+      "At least one changed-action pair lacks logged support for both alternatives (two matches per side and the policy coverage threshold); unmatched IPS zero contributions are not observed outcomes and do not support promotion."
+    );
+  }
+  if (![candidateEstimate.estimatedReward, candidateEstimate.standardError, candidateEstimate.confidenceLower,
+        candidateEstimate.confidenceUpper, baselineEstimate.estimatedReward, baselineEstimate.standardError,
+        baselineEstimate.confidenceLower, baselineEstimate.confidenceUpper, estimatedImprovement,
+        improvementStandardError, improvementConfidenceLower, improvementConfidenceUpper].every(Number.isFinite)) {
+    throw new ReferencePolicyError("Replay reward or confidence statistics are not finite; review probability and reward evidence.");
+  }
   let status: ReferenceReplayResult["status"] = "needs_review";
   if (candidateEstimate.guardrailViolations > 0) {
     status = "failed";
+  } else if (coverageInsufficient || changedSupportInsufficient) {
+    status = "needs_review";
   } else if (episodes.length >= minimumEpisodes) {
-    if (
-      improvementConfidenceUpper < candidate.evaluation.minimumImprovement ||
-      estimatedImprovement < candidate.evaluation.minimumImprovement
+    if (changedActionSupport.length === 0) {
+      status = "failed";
+      warnings.push("The challenger produced no action changes on the held-out set; replay provides no evidence for promotion.");
+    } else if (
+      improvementConfidenceUpper < minimumImprovement ||
+      estimatedImprovement <= minimumImprovement
     ) {
       status = "failed";
-    } else if (coverageInsufficient) {
-      status = "needs_review";
     } else if (
-      improvementConfidenceLower >= candidate.evaluation.minimumImprovement
+      improvementConfidenceLower > minimumImprovement
     ) {
-      status = "passed";
+      // A permissive declared minimum may support diagnostics, but evidence
+      // the runtime itself labels statistically weak cannot pass promotion.
+      if (!statisticallyWeak) status = "passed";
     } else {
       warnings.push(
         "The paired improvement interval crosses the promotion threshold; independent review is required."
@@ -530,6 +608,7 @@ export function evaluateReferenceReplay(input: {
     actionChanges: candidateActions.filter(
       (action, index) => action !== baselineActions[index]
     ).length,
+    changedActionSupport,
     status,
     warnings,
     episodeResults: episodes.map((episode, index) => ({

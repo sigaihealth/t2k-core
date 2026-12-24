@@ -14,3 +14,9 @@ await fs.copyFile(
   source,
   path.join(destinationDirectory, "t2k-ontology-pack.v1.schema.json")
 );
+await fs.copyFile(path.resolve(packageRoot, "../../schemas/t2k-answer.v1.schema.json"),
+  path.join(destinationDirectory, "t2k-answer.v1.schema.json"));
+await fs.copyFile(path.resolve(packageRoot, "../../schemas/t2k-composite-answer.v1.schema.json"),
+  path.join(destinationDirectory, "t2k-composite-answer.v1.schema.json"));
+await fs.copyFile(path.resolve(packageRoot, "../../schemas/t2k-shadow-review.v1.schema.json"),
+  path.join(destinationDirectory, "t2k-shadow-review.v1.schema.json"));

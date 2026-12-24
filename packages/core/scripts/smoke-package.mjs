@@ -24,6 +24,10 @@ import {
 import { compileOntologyPackSet } from "@t2kai/core/compiler";
 import { compileOwlProofs, verifyOwlProofs } from "@t2kai/core/owl-proofs";
 import { compareOwlLineage, deriveOwlLineage, verifyOwlLineage } from "@t2kai/core/owl-lineage";
+import { ANSWER_VERSION, computeOwlAnswerSnapshotHash, createAnswerReceipt, verifyAnswerReceipt } from "@t2kai/core/answer";
+import { COMPOSITE_ANSWER_VERSION, createCompositeAnswerReceipt, verifyCompositeAnswerReceipt } from "@t2kai/core/composite-answer";
+import { SHADOW_REVIEW_VERSION, freezeShadowCandidate, createShadowReview, verifyShadowReview } from "@t2kai/core/shadow-review";
+import { createRequire } from "node:module";
 import {
   compileGraphFunction,
   executeGraphFunction,
@@ -79,6 +83,37 @@ assert.equal(verifyOwlLineage(lineageInput, JSON.parse(JSON.stringify(lineage)))
 const edited = lineageInput.filter(row => row.predicate.value !== ns + "product");
 assert.equal(verifyOwlLineage(edited, lineage), false);
 assert.ok(compareOwlLineage(lineage, deriveOwlLineage(edited)).lost.some(downstream));
+
+// Additive receipt exports must work in the *packed* candidate. A selected
+// OWL answer is replayed under the host-pinned build identity; migration must
+// create a new receipt rather than silently rewriting its build binding.
+assert.equal(ANSWER_VERSION, "t2k.answer.v1");
+assert.equal(COMPOSITE_ANSWER_VERSION, "t2k.composite-answer.v1");
+assert.equal(SHADOW_REVIEW_VERSION, "t2k.shadow-review.v1");
+assert.equal(typeof createCompositeAnswerReceipt, "function");
+assert.equal(typeof verifyCompositeAnswerReceipt, "function");
+assert.equal(typeof freezeShadowCandidate, "function");
+assert.equal(typeof createShadowReview, "function");
+assert.equal(typeof verifyShadowReview, "function");
+const resolvePackageFile = createRequire(import.meta.url);
+const wireSchemas = new Map();
+for (const name of ["t2k-answer.v1", "t2k-composite-answer.v1", "t2k-shadow-review.v1"]) {
+  const schema = JSON.parse(await readFile(resolvePackageFile.resolve("@t2kai/core/schema/" + name + ".json"), "utf8"));
+  wireSchemas.set(name, new Ajv().compile(schema));
+}
+const actualBuild = JSON.parse(await readFile(resolvePackageFile.resolve("@t2kai/core/package.json"), "utf8")).t2kReasoningBuild.buildHash;
+const reviewedInput = { method: "owl_fact", quads: lineageInput, sourceRef: "synthetic://order",
+  fact: { s: ns + "P", p: ns + "partOfOrder", o: ns + "O" },
+  scope: { questionRef: "order-proof", graphKey: "synthetic.order", asOf: "2026-01-01T00:00:00Z",
+    expectedSnapshotHash: computeOwlAnswerSnapshotHash(lineageInput), ontologyHash: "a".repeat(64), runtimeBuildHash: actualBuild } };
+const receipt = createAnswerReceipt(reviewedInput);
+assert.equal(receipt.result.status, "complete");
+assert.equal(wireSchemas.get("t2k-answer.v1")(JSON.parse(JSON.stringify(receipt))), true);
+assert.equal(verifyAnswerReceipt(reviewedInput, JSON.parse(JSON.stringify(receipt))), true);
+const alternateScope = { ...reviewedInput, scope: { ...reviewedInput.scope, runtimeBuildHash: "0".repeat(64) } };
+assert.equal(verifyAnswerReceipt(alternateScope, receipt), false);
+assert.notEqual(createAnswerReceipt(alternateScope).receiptHash, receipt.receiptHash);
+
 
 const manifest = {
   manifestType: "t2k.ontology-pack",
@@ -302,6 +337,9 @@ try {
   assert.ok(Object.hasOwn(installedManifest.t2kReasoningBuild.files, "dist/owl-proofs.js"));
   assert.ok(Object.hasOwn(installedManifest.t2kReasoningBuild.files, "dist/owl-lineage.js"));
   assert.ok(Object.hasOwn(installedManifest.t2kReasoningBuild.files, "dist/schema/t2k-ontology-pack.v1.schema.json"));
+  for (const file of ["dist/answer.js", "dist/composite-answer.js", "dist/shadow-review.js", "dist/schema/t2k-answer.v1.schema.json", "dist/schema/t2k-composite-answer.v1.schema.json", "dist/schema/t2k-shadow-review.v1.schema.json"]) {
+    assert.ok(Object.hasOwn(installedManifest.t2kReasoningBuild.files, file), "Candidate executable inventory must include " + file);
+  }
   const executablePath = path.join(path.dirname(installedManifestPath), "dist/reasoning.js");
   const executableBytes = await readFile(executablePath);
   await writeFile(executablePath, Buffer.concat([executableBytes, Buffer.from("\n// tampered executable\n")]));

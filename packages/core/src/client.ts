@@ -88,16 +88,39 @@ export class T2kClient {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
   private readonly fetcher: FetchLike;
+  private readonly timeoutMs: number;
 
-  constructor(input: { baseUrl: string; apiKey?: string; fetch?: FetchLike }) {
+  constructor(input: { baseUrl: string; apiKey?: string; fetch?: FetchLike; timeoutMs?: number }) {
     this.baseUrl = input.baseUrl.replace(/\/$/, "");
     this.apiKey = input.apiKey;
     this.fetcher = input.fetch ?? fetch;
+    this.timeoutMs = input.timeoutMs ?? 30_000;
+    if (!Number.isSafeInteger(this.timeoutMs) || this.timeoutMs < 1 || this.timeoutMs > 300_000) {
+      throw new RangeError("T2K API timeoutMs must be between 1 and 300000.");
+    }
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new T2kApiError("T2K API request timed out; remote operation outcome is unknown.", 408, null));
+        controller.abort();
+      }, this.timeoutMs);
+    });
+    try {
+      return await Promise.race([this.performRequest<T>(path, init, controller.signal), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async performRequest<T>(path: string, init: RequestInit | undefined, signal: AbortSignal): Promise<T> {
     const response = await this.fetcher(`${this.baseUrl}${path}`, {
       ...init,
+      signal,
+      redirect: "manual",
       headers: {
         accept: "application/json",
         ...(init?.body ? { "content-type": "application/json" } : {}),
@@ -105,6 +128,9 @@ export class T2kClient {
         ...init?.headers,
       },
     });
+    if (response.status >= 300 && response.status < 400) {
+      throw new T2kApiError("T2K API redirects are refused; configure the intended endpoint explicitly.", response.status, null);
+    }
     const responseText = await response.text();
     let body: unknown;
 

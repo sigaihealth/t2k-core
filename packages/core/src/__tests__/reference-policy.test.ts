@@ -93,7 +93,7 @@ describe("reference policy", () => {
     expect(result.improvementConfidenceLower).toBeLessThan(0);
     expect(result.warnings).toEqual(
       expect.arrayContaining([
-        expect.stringContaining("paired improvement interval"),
+        expect.stringContaining("changed-action pair lacks logged support"),
       ])
     );
     expect(result.actionChanges).toBe(1);
@@ -309,6 +309,94 @@ describe("reference policy", () => {
     expect(result.warnings).toEqual(
       expect.arrayContaining([expect.stringContaining("does not support promotion")])
     );
+  });
+
+  it("blocks a cold-start changed action even when unchanged holds meet global coverage and look profitable", () => {
+    const evaluation = {minimumEpisodes:20,minimumImprovement:0.05,minimumCoverage:0.2,confidenceZ:1.96};
+    const policy = (action:string) => ({referencePolicy:{
+      rules:[{all:[{path:"pressure",operator:"gte",value:0.6}],action}],
+      defaultAction:"hold",evaluation,
+    }});
+    const episodes = [
+      ...Array.from({length:10},(_,i)=>({pressure:0.61+i*0.01,loggedAction:"authorize_overtime",scalarReward:-0.2})),
+      ...Array.from({length:6},(_,i)=>({pressure:0.72+i*0.01,loggedAction:"rebalance_route",scalarReward:0.4})),
+      ...Array.from({length:4},(_,i)=>({pressure:0.21+i*0.03,loggedAction:"hold",scalarReward:0})),
+    ].map((e,i)=>({episodeId:"held-"+i,state:{pressure:e.pressure},loggedAction:e.loggedAction,
+      scalarReward:e.scalarReward,learningMode:"supervised_feedback" as const,behaviorProbability:null,guardrailViolation:false}));
+    const run = (action:string) => evaluateReferenceReplay({candidateSpecification:policy(action),baselineSpecification:policy("authorize_overtime"),episodes});
+    const cold = run("unobserved_action");
+    expect(cold.candidate.coverage).toBe(0.2); // all matches are unchanged holds
+    expect(cold.improvementConfidenceLower).toBeGreaterThan(0.05); // old global-only gate passed
+    expect(cold.status).toBe("needs_review");
+    expect(cold.changedActionSupport).toEqual([{
+      baselineAction:"authorize_overtime",candidateAction:"unobserved_action",episodeCount:16,
+      baselineMatchingEpisodes:10,candidateMatchingEpisodes:0,baselineCoverage:0.625,candidateCoverage:0,sufficient:false,
+    }]);
+    const stringent={referencePolicy:{...policy("authorize_overtime").referencePolicy,
+      evaluation:{...evaluation,minimumEpisodes:100,minimumCoverage:0.7,confidenceZ:3,minimumImprovement:0.2}}};
+    const weaker=evaluateReferenceReplay({candidateSpecification:policy("rebalance_route"),baselineSpecification:stringent,episodes});
+    expect(weaker.status).toBe("needs_review");
+    expect(weaker.minimumEpisodes).toBe(100);
+    expect(weaker.minimumCoverage).toBe(0.7);
+    const supported=run("rebalance_route");
+    expect(supported.status).toBe("passed");
+    expect(supported.changedActionSupport).toEqual([{
+      baselineAction:"authorize_overtime",candidateAction:"rebalance_route",episodeCount:16,
+      baselineMatchingEpisodes:10,candidateMatchingEpisodes:6,baselineCoverage:0.625,candidateCoverage:0.375,sufficient:true,
+    }]);
+    const adverse=evaluateReferenceReplay({candidateSpecification:policy("rebalance_route"),baselineSpecification:policy("authorize_overtime"),
+      episodes:episodes.map(e=>({...e,scalarReward:e.loggedAction==="rebalance_route"?-0.8:e.scalarReward}))});
+    expect(adverse.status).toBe("failed");
+    const unsafe=evaluateReferenceReplay({candidateSpecification:policy("rebalance_route"),baselineSpecification:policy("authorize_overtime"),
+      episodes:episodes.map(e=>({...e,guardrailViolation:e.loggedAction==="rebalance_route"}))});
+    expect(unsafe.status).toBe("failed");
+  });
+
+  it.each([4, 19, 20, 21])("does not promote statistically weak but otherwise supported replay (%i episodes)", (sampleSize) => {
+    const evaluation={minimumEpisodes:4,minimumCoverage:.2,minimumImprovement:.05,confidenceZ:1.96};
+    const policy=(action:string)=>({referencePolicy:{rules:[],defaultAction:action,evaluation}});
+    const episodes=Array.from({length:sampleSize},(_,i)=>({
+      episodeId:"sample-floor:"+i,state:{},loggedAction:i%2?"new":"old",scalarReward:i%2?1:-1,
+      behaviorProbability:null,learningMode:"supervised_feedback" as const,guardrailViolation:false,
+    }));
+    const replay=evaluateReferenceReplay({baselineSpecification:policy("old"),candidateSpecification:policy("new"),episodes});
+    expect(replay.minimumEpisodes).toBe(4); // preserve declared diagnostic threshold
+    expect(replay.changedActionSupport[0]?.sufficient).toBe(true);
+    expect(replay.improvementConfidenceLower).toBeGreaterThan(.05);
+    expect(replay.statisticallyWeak).toBe(sampleSize < 20);
+    expect(replay.status).toBe(sampleSize < 20 ? "needs_review" : "passed");
+  });
+
+  it("does not borrow support for the same action from a different changed-action pair", () => {
+    const evaluation={minimumEpisodes:20,minimumCoverage:0.2,minimumImprovement:0.05,confidenceZ:1.96};
+    const b={referencePolicy:{rules:[{all:[{path:"group",operator:"eq",value:"A"}],action:"old_a"}],defaultAction:"old_b",evaluation}};
+    const c={referencePolicy:{rules:[],defaultAction:"new",evaluation}};
+    const episodes=Array.from({length:20},(_,i)=>({episodeId:"pair-"+i,state:{group:i<10?"A":"B"},
+      loggedAction:i<5?"new":i<10?"old_a":"old_b",scalarReward:i<5?1:-1,learningMode:"supervised_feedback" as const,behaviorProbability:null,guardrailViolation:false}));
+    const result=evaluateReferenceReplay({candidateSpecification:c,baselineSpecification:b,episodes});
+    expect(result.candidate.coverage).toBe(.25);
+    expect(result.status).toBe("needs_review");
+    expect(result.changedActionSupport.map(x=>[x.baselineAction,x.candidateMatchingEpisodes,x.sufficient])).toEqual([["old_a",5,true],["old_b",0,false]]);
+  });
+
+  it("does not treat missing guardrail labels, logged actions or bandit propensities as safe evidence",()=>{
+    const evaluation={minimumEpisodes:20,minimumCoverage:.2,minimumImprovement:0,confidenceZ:1.96};
+    const policy=(a:string)=>({referencePolicy:{rules:[],defaultAction:a,evaluation}});
+    const episode={episodeId:"one",state:{},loggedAction:"new",scalarReward:1,learningMode:"contextual_bandit" as const,behaviorProbability:.5,guardrailViolation:false};
+    const run=(episodes:unknown)=>evaluateReferenceReplay({candidateSpecification:policy("new"),baselineSpecification:policy("old"),episodes:episodes as never});
+    for(const invalid of [
+      [{...episode,guardrailViolation:undefined}],[{...episode,loggedAction:""}],
+      [{...episode,behaviorProbability:undefined}],[{...episode,learningMode:undefined}],
+      [episode,episode],
+    ])expect(()=>run(invalid)).toThrow();
+  });
+
+  it("rejects non-finite confidence calculations from extreme propensities",()=>{
+    const evaluation={minimumEpisodes:20,minimumCoverage:.2,minimumImprovement:0,confidenceZ:1.96};
+    const policy=(a:string)=>({referencePolicy:{rules:[],defaultAction:a,evaluation}});
+    expect(()=>evaluateReferenceReplay({candidateSpecification:policy("new"),baselineSpecification:policy("old"),episodes:[
+      {episodeId:"overflow",state:{},loggedAction:"new",scalarReward:1,learningMode:"contextual_bandit",behaviorProbability:Number.MIN_VALUE,guardrailViolation:false}
+    ]})).toThrow(/not finite/);
   });
 
   it("aggregates evaluated rewards by policy version", () => {

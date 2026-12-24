@@ -1143,18 +1143,47 @@ export function compileOntologyPackSet(
     );
   }
 
+  const candidatesFor = (requirement: OntologyPackRequirement) =>
+    (catalog.get(requirement.ontologyId) ?? []).filter(candidate =>
+      satisfiesOntologyVersionRange(candidate.ontologyVersion, requirement.version) &&
+      (mode !== "deployment" || candidate.status === "accepted"));
+  type NeededPack = OntologyPackRequirement & { required: boolean; ancestors: string[] };
+  let resolutionSteps = 0;
+  let resolutionBoundExceeded = false;
+  // Resolve one version per ontology namespace. Explore highest compatible
+  // versions first, but backtrack when another required edge narrows the
+  // intersection. The public compiler never claims an incomplete search valid.
+  const search = (pending: NeededPack[], selected: Map<string, OntologyPackManifest>, depth = 0): Map<string, OntologyPackManifest> | null => {
+    if (++resolutionSteps > 20_000 || depth > 256) { resolutionBoundExceeded = true; return null; }
+    const [needed, ...rest] = pending;
+    if (!needed) return selected;
+    const existing = selected.get(needed.ontologyId);
+    if (needed.ancestors.includes(needed.ontologyId)) return needed.required ? null : search(rest, selected, depth+1);
+    if (existing) {
+      return satisfiesOntologyVersionRange(existing.ontologyVersion, needed.version) || !needed.required
+        ? search(rest, selected, depth+1) : null;
+    }
+    for (const candidate of candidatesFor(needed)) {
+      const next = new Map(selected).set(candidate.ontologyId, candidate);
+      const dependencies = [...candidate.extends].sort((left,right) =>
+        Number(right.required)-Number(left.required) || compareCanonicalStrings(left.ontologyId,right.ontologyId) ||
+        compareCanonicalStrings(left.version,right.version)).map(dep => ({ ...dep, ancestors:[...needed.ancestors, needed.ontologyId] }));
+      const result = search([...dependencies, ...rest], next, depth+1);
+      if (result) return result;
+      if (resolutionBoundExceeded) return null;
+    }
+    return needed.required ? null : search(rest, selected, depth+1);
+  };
+  const resolved = search(roots.map(root => ({...root,required:true,ancestors:[]})), new Map());
+  if (resolutionBoundExceeded) addDiagnostic(diagnostics,{level:"error",code:"dependency_resolution_budget_exceeded",
+    message:"Ontology dependency search exceeded its bounded resolution budget."});
   const chooseManifest = (requirement: OntologyPackRequirement) => {
-    const candidates = catalog.get(requirement.ontologyId) ?? [];
-    return (
-      candidates.find(
-        (candidate) =>
-          satisfiesOntologyVersionRange(
-            candidate.ontologyVersion,
-            requirement.version
-          ) &&
-          (mode !== "deployment" || candidate.status === "accepted")
-      ) ?? null
-    );
+    if (resolved) {
+      const selected = resolved.get(requirement.ontologyId);
+      return selected && satisfiesOntologyVersionRange(selected.ontologyVersion,requirement.version) ? selected : null;
+    }
+    // Retain the existing diagnostic trace for an unsatisfiable input.
+    return candidatesFor(requirement)[0] ?? null;
   };
 
   const ordered: OntologyPackManifest[] = [];
@@ -1239,7 +1268,18 @@ export function compileOntologyPackSet(
     ordered.push(manifest);
   };
 
-  roots.forEach((root) => visit(root, null));
+  if (!resolutionBoundExceeded) roots.forEach((root) => visit(root, null));
+  if (!resolved && !resolutionBoundExceeded) {
+    const byNamespace = new Map<string, string>();
+    for (const manifest of ordered) {
+      const existing = byNamespace.get(manifest.ontologyId);
+      if (existing && existing !== manifest.ontologyVersion) {
+        addDiagnostic(diagnostics,{level:"error",code:"incompatible_dependency_constraints",ontologyId:manifest.ontologyId,
+          message:`No single pack version satisfies required constraints for ${manifest.ontologyId}.`});
+      }
+      byNamespace.set(manifest.ontologyId,manifest.ontologyVersion);
+    }
+  }
 
   const rootIdentities = new Set(
     roots

@@ -117,6 +117,20 @@ ontology, agent, persistence, lineage, rollback, and reactivation path.
 
 ## Explore the Repository Examples
 
+For an offline, governed candidate review on synthetic logged outcomes, run
+`npm run example:shadow-review`. The staged
+[shadow review profile](docs/SHADOW_REVIEW.md) freezes training evidence, checks
+disjoint held-out episodes and guardrails, produces an independently replayable
+report and pins a prior rollback version without activation or causal claims.
+
+**First answer (staged development checkout):** run `npm run example:first-answer`
+to compile a reviewed graph query, see its source evidence, replay a portable
+receipt, reject a tampered answer, and observe a missing-evidence review state.
+No database, API key, or model is required. See the
+[First Answer walkthrough](examples/harborlight-reasoning/FIRST_ANSWER.md).
+This example exercises the answer API from this checkout, not a published npm
+release.
+
 From a contributor checkout prepared as described below, run the synthetic
 Harborlight decision and replay example:
 
@@ -214,6 +228,13 @@ tool output. See [docs/MCP.md](docs/MCP.md) before enabling lifecycle
 persistence or agent writes.
 
 ## Install the Packages
+
+**This source branch stages Core 0.11.0-rc.2, not a published package.** The
+following commands still reference the currently published stable packages.
+The candidate adds portable answer, composite answer and shadow review
+contracts; [candidate release notes](docs/releases/0.11.0-rc.2.md) describe
+host migration and exact local compatibility pins.
+
 
 The canonical npm package is `@t2kai/core`. The namespace mirrors `t2k.ai`;
 the shorter `@t2k` namespace belongs to an unrelated npm user.

@@ -62,6 +62,7 @@ async function installGeneratedProject({
   }
   if (profile === "decision-loop" && process.env.T2K_TEST_DATABASE_URL) {
     const lifecycleOutput = execFileSync("npm", ["run", "lifecycle"], {
+      env: { ...process.env, T2K_DATABASE_URL: process.env.T2K_TEST_DATABASE_URL },
       cwd: project.targetPath,
       encoding: "utf8",
     });

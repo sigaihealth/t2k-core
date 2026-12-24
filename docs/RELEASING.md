@@ -64,6 +64,40 @@ Use complete prerelease versions in signed tags, for example
 `core-v0.5.0-rc.1`. A successful RC must leave existing `latest` tags unchanged.
 Record both `next` and `latest` with `npm view <package> dist-tags --json`.
 
+Core 0.11.0-rc.2 combines the independently staged portable answer and shadow
+review APIs with audit hardening and reference lifecycle schema v3. It supersedes
+the unpublished local 0.10.1-rc.1 and 0.11.0-rc.1 candidates. Publish Core first
+with the exact signed tag `core-v0.11.0-rc.2` to `next`, only after protected
+main and all release preconditions pass. The coordinated dependent candidates are
+MCP 0.6.0-rc.1 and create-t2k 0.7.0-rc.1, both pinning exactly Core
+0.11.0-rc.2. Use the following release order and version identities:
+
+| Stage | Core | MCP | create-t2k | npm tag |
+| --- | --- | --- | --- | --- |
+| Coordinated candidate | 0.11.0-rc.2 | 0.6.0-rc.1 | 0.7.0-rc.1 | next |
+| New stable, after independent acceptance | 0.11.0 | 0.6.0 | 0.7.0 | latest |
+
+After Core's official workflow completes, verify the public artifact before
+creating any dependent tag. Run the registry-only verifier (substitute the
+actual signed release commit, not a local or PR-only commit):
+
+```bash
+node scripts/verify-published-cohort.mjs --channel next \
+  --core 0.11.0-rc.2 --core-commit <published-core-commit>
+```
+
+After publishing and verifying the MCP candidate, extend the same command with
+`--mcp 0.6.0-rc.1 --mcp-commit <published-mcp-commit>`. After the scaffold
+candidate is published, add `--scaffold 0.7.0-rc.1 --scaffold-commit
+<published-scaffold-commit>`. This installs exact public registry versions
+without local tarballs or npm overrides; checks both template pins, their clean
+generated dependency graphs, the MCP's own resolved Core path, the MCP stdio
+handshake, registry signatures and provenance, and the preserved stable tags.
+An unpublished or mismatched artifact fails closed. No candidate is labeled
+stable or uses the `latest` channel; do not move existing release tags.
+
+See [candidate upgrade and migration notes](releases/0.11.0-rc.2.md).
+
 Core 0.10.0 adds the optional OWL lineage module. Publish only `core-v0.10.0`.
 The adapter and scaffold source pins follow Core 0.10.0 for local checks.
 See the [upgrade notes](releases/0.10.0.md).

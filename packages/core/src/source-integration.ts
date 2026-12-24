@@ -30,7 +30,9 @@ export interface FederatedSourceEnvelope {
   sourceRecordKey: string;
   sourceSchemaVersion: string;
   payload: JsonObject;
+  /** Immutable source event timestamp, not the delivery attempt time. */
   eventTime: string;
+  /** Immutable observation timestamp; do not overwrite on transport retries. */
   observedTime: string;
   authenticationState: SourceAuthenticationState;
   authorityRef: string;
@@ -387,7 +389,7 @@ function isStableIdempotencyValue(
 ): value is JsonValue {
   if (value === undefined || value === null) return false;
   if (typeof value === "string") return value.trim().length > 0;
-  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "number") return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
   if (typeof value === "boolean") return true;
   if (Array.isArray(value)) {
     return value.length > 0 && value.every(isStableIdempotencyValue);
@@ -475,18 +477,27 @@ export function canonicalSourceMappingHash(
   });
 }
 
-function sourceLeafPaths(value: JsonValue, path = "$"): string[] {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return [path];
-  }
-  const keys = Object.keys(value).sort(compareCanonicalStrings);
-  if (keys.length === 0) return [path];
-  return keys.flatMap((key) => {
-    if (!SAFE_PATH_SEGMENT.test(key) || UNSAFE_SEGMENTS.has(key)) {
-      return [`${path}[${JSON.stringify(key)}]`];
+function sourceLeafPaths(value: JsonValue): string[] | null {
+  const paths: string[] = [];
+  let characters = 0;
+  const append = (path: string) => {
+    characters += path.length;
+    if (characters > 2_000_000) return false;
+    paths.push(path);
+    return true;
+  };
+  const visit = (item: JsonValue, path: string): boolean => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return append(path);
+    const keys = Object.keys(item).sort(compareCanonicalStrings);
+    if (keys.length === 0) return append(path);
+    for (const key of keys) {
+      if (!SAFE_PATH_SEGMENT.test(key) || UNSAFE_SEGMENTS.has(key)) {
+        if (!append(`${path}[${JSON.stringify(key)}]`)) return false;
+      } else if (!visit(item[key] as JsonValue,`${path}.${key}`)) return false;
     }
-    return sourceLeafPaths(value[key] as JsonValue, `${path}.${key}`);
-  });
+    return true;
+  };
+  return visit(value,"$") ? paths : null;
 }
 
 function sourcePathCovered(
@@ -500,7 +511,8 @@ function sourcePathCovered(
       (fieldPath) =>
         fieldPath === "$" ||
         path === fieldPath ||
-        path.startsWith(`${fieldPath}.`)
+        path.startsWith(`${fieldPath}.`) ||
+        path.startsWith(`${fieldPath}[`)
     )
   );
 }
@@ -945,6 +957,11 @@ export function executeSourceMapping(
       )
     );
   }
+  // Prefix authority is a lexical locator boundary, never a request to resolve
+  // or fetch a URL. Reject ambiguous path normalization before comparing.
+  const ambiguousLocator = (locator: string) => /(?:^|\/)(?:\.{1,2})(?:\/|$|[?#])|[\\\u0000-\u0020]|%(?:2e|2f|5c|25)/i.test(locator);
+  const unsafePrefixLocator = mapping.sourceLocatorMatch === "prefix" &&
+    (ambiguousLocator(declaredSourceLocator) || ambiguousLocator(envelope.sourceLocator));
   const sourceLocatorMatches =
     mapping.sourceLocatorMatch === "exact"
       ? envelope.sourceLocator === declaredSourceLocator
@@ -956,7 +973,7 @@ export function executeSourceMapping(
               : `${declaredSourceLocator}/`
           )
         : true;
-  if (!sourceLocatorMatches) {
+  if (!sourceLocatorMatches || unsafePrefixLocator) {
     issues.push(
       issue(
         "source_locator_mismatch",
@@ -1138,7 +1155,9 @@ export function executeSourceMapping(
     eventTimePath,
     observedTimePath,
   ].filter((path): path is string => typeof path === "string");
-  const unknownSourcePaths = sourceLeafPaths(envelope.payload)
+  const sourcePaths = sourceLeafPaths(envelope.payload);
+  if (!sourcePaths) issues.push(issue("source_path_budget_exceeded", "error", "Source path diagnostics exceed the bounded character budget."));
+  const unknownSourcePaths = (sourcePaths ?? [])
     .filter(
       (path) =>
         !sourcePathCovered(path, acceptedFieldPaths, acceptedControlPaths)
@@ -1163,16 +1182,18 @@ export function executeSourceMapping(
   }
 
   const fields: CanonicalFieldValue[] = [];
+  const nullRequiredTargets = new Set<string>();
   for (const field of fieldMappings) {
     if (duplicateTargets.has(field.targetProperty)) continue;
     const sourceValue = readPath(envelope.payload, field.sourcePath);
-    if (sourceValue === undefined) {
+    if (sourceValue === undefined || (field.required && sourceValue === null)) {
       if (field.required) {
+        if (sourceValue === null) nullRequiredTargets.add(field.targetProperty);
         issues.push(
           issue(
             "missing_required_source_field",
             "error",
-            `Required source field ${field.sourcePath} is absent.`,
+            `Required source field ${field.sourcePath} is ${sourceValue === null ? "null" : "absent"}.`,
             field.sourcePath,
             field.targetProperty
           )
@@ -1195,6 +1216,19 @@ export function executeSourceMapping(
       continue;
     }
     const normalized = applyValueMap(normalization.value, field.valueMap);
+    if (field.required && normalized === null) {
+      nullRequiredTargets.add(field.targetProperty);
+      issues.push(
+        issue(
+          "null_required_canonical_field",
+          "error",
+          `Required source field ${field.sourcePath} maps to null, so no required canonical value can be established.`,
+          field.sourcePath,
+          field.targetProperty
+        )
+      );
+      continue;
+    }
     fields.push({
       propertyRef: field.targetProperty,
       ...(field.resolvedTargetProperty === undefined
@@ -1228,7 +1262,19 @@ export function executeSourceMapping(
   );
   const validIdentityProperties: string[] = [];
   for (const propertyRef of targetIdentity) {
-    if (!byProperty.has(propertyRef)) {
+    if (nullRequiredTargets.has(propertyRef)) {
+      // Preserve the existing identity-validation diagnostic as well as the
+      // required-field diagnostic, without emitting a null canonical value.
+      issues.push(
+        issue(
+          "invalid_target_identity_value",
+          "error",
+          `Canonical identity value ${propertyRef} must be a nonblank string or finite number.`,
+          null,
+          propertyRef
+        )
+      );
+    } else if (!byProperty.has(propertyRef)) {
       issues.push(
         issue(
           "missing_target_identity_value",
@@ -2220,7 +2266,12 @@ export function reconcileCanonicalRecords(
       let selectedValue: JsonValue | null = null;
       let selectedValueHash: string | null = null;
 
-      if (candidates.length === 1 && conflictPolicy) {
+      if (candidates.length === 1 && candidates[0].value === null && conflictPolicy) {
+        issues.push(reconciliationIssue(
+          "unknown_canonical_value", "review",
+          `Only explicit null evidence is available for ${propertyRef}; no known canonical value is selected.`, propertyRef
+        ));
+      } else if (candidates.length === 1 && conflictPolicy && conflictPolicy !== "prefer_authority") {
         status = "selected";
         resolution = "single_value";
         selectedValue = cloneJson(candidates[0].value);
@@ -2245,7 +2296,7 @@ export function reconcileCanonicalRecords(
             propertyRef
           )
         );
-      } else if (candidates.length > 1 && conflictPolicy === "prefer_authority") {
+      } else if (candidates.length > 0 && conflictPolicy === "prefer_authority") {
         const authorityDomains = [
           ...new Set(
             candidates.flatMap((candidate) =>
@@ -2295,9 +2346,14 @@ export function reconcileCanonicalRecords(
           const winners = Number.isFinite(bestRank)
             ? ranked.filter(({ rank }) => rank === bestRank)
             : [];
-          if (winners.length === 1) {
+          if (winners.length === 1 && winners[0].candidate.value === null) {
+            issues.push(reconciliationIssue(
+              "unknown_canonical_value", "review",
+              `The highest-ranked source reports null for ${propertyRef}; do not replace unknown with a lower-ranked assertion.`, propertyRef
+            ));
+          } else if (winners.length === 1) {
             status = "selected";
-            resolution = "preferred_authority";
+            resolution = candidates.length === 1 ? "single_value" : "preferred_authority";
             selectedValue = cloneJson(winners[0].candidate.value);
             selectedValueHash = winners[0].candidate.valueHash;
           } else {
@@ -2441,10 +2497,21 @@ function isUsableIdentifier(
 ): value is string | number {
   return (
     (typeof value === "string" && value.trim().length > 0) ||
-    (typeof value === "number" && Number.isFinite(value))
+    (typeof value === "number" && Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value)))
   );
 }
 
+// Use the canonical decimal spelling of each admitted JSON number. Exact
+// comparisons avoid both binary subtraction boundary errors and rounding a
+// below-threshold score into an automatic match.
+function decimalUnits(value: number): bigint {
+  const [mantissa, exponent = "0"] = value.toString().split("e");
+  const [integer, fraction = ""] = mantissa!.split(".");
+  const shift = 324 + Number(exponent) - fraction.length;
+  const digits = BigInt(integer! + fraction);
+  return shift >= 0 ? digits * (10n ** BigInt(shift)) : digits / (10n ** BigInt(-shift));
+}
+const decimalOne = decimalUnits(1);
 function isValidUnitThreshold(value: unknown): value is number {
   return (
     typeof value === "number" &&
@@ -2523,6 +2590,13 @@ export function resolveEntityCandidates(
         compareCanonicalStrings(canonicalJson(left), canonicalJson(right))
     );
   const totalWeight = rules.reduce((sum, rule) => sum + rule.weight, 0);
+  const weightUnits = new Map(rules.map(rule => [rule.identifier, decimalUnits(rule.weight)]));
+  const totalUnits = [...weightUnits.values()].reduce((sum, weight) => sum + weight, 0n);
+  const matchedUnits = (identifiers: string[]) => identifiers.reduce((sum, id) => sum + (weightUnits.get(id) ?? 0n), 0n);
+  const compareUnits = (left: string[], right: string[]) => {
+    const delta = matchedUnits(left) - matchedUnits(right);
+    return delta > 0n ? -1 : delta < 0n ? 1 : 0;
+  };
   const sourceEntityKey =
     typeof inputRecord.sourceEntityKey === "string"
       ? inputRecord.sourceEntityKey
@@ -2583,8 +2657,8 @@ export function resolveEntityCandidates(
         entityKey:
           typeof candidate.entityKey === "string" ? candidate.entityKey : "",
         score:
-          candidateKeyValid && totalWeight > 0
-            ? matchedWeight / totalWeight
+          candidateKeyValid && totalUnits > 0n
+            ? Number.isFinite(totalWeight) ? matchedWeight / totalWeight : Number(matchedUnits(matchedIdentifiers) * 10n ** 16n / totalUnits) / 1e16
             : 0,
         matchedIdentifiers,
         mismatchedIdentifiers,
@@ -2594,7 +2668,7 @@ export function resolveEntityCandidates(
     })
     .sort(
       (left, right) =>
-        right.score - left.score ||
+        compareUnits(left.entityKey.trim() ? left.matchedIdentifiers : [], right.entityKey.trim() ? right.matchedIdentifiers : []) ||
         compareCanonicalStrings(left.entityKey, right.entityKey) ||
         compareCanonicalStrings(canonicalJson(left), canonicalJson(right))
     );
@@ -2664,14 +2738,13 @@ export function resolveEntityCandidates(
   });
   const best = candidates[0] ?? null;
   const runnerUp = candidates[1] ?? null;
-  const unambiguous = Boolean(
-    best &&
-      (!runnerUp ||
-        (best.score > runnerUp.score &&
-          // Compare the margin at 15 significant decimal digits so the
-          // inclusive 1.0 - 0.9 boundary is stable. Never round a tie up.
-          Number((best.score - runnerUp.score).toPrecision(15)) >= ambiguityMargin))
-  );
+  const bestUnits = best?.entityKey.trim() ? matchedUnits(best.matchedIdentifiers) : 0n;
+  const runnerUpUnits = runnerUp?.entityKey.trim() ? matchedUnits(runnerUp.matchedIdentifiers) : 0n;
+  const unambiguous = Boolean(best && (!runnerUp ||
+    (bestUnits > runnerUpUnits &&
+      (bestUnits - runnerUpUnits) * decimalOne >= decimalUnits(ambiguityMargin) * totalUnits)));
+  const meetsThreshold = (threshold: number) => totalUnits > 0n &&
+    bestUnits * decimalOne >= decimalUnits(threshold) * totalUnits;
 
   let status: EntityResolutionDecision["status"] = "new_entity";
   let targetEntityKey: string | null = null;
@@ -2681,7 +2754,7 @@ export function resolveEntityCandidates(
     invalidRuleCount === 0 &&
     invalidThresholdCount === 0 &&
     invalidInputCount === 0 &&
-    best.score >= automaticThreshold &&
+    meetsThreshold(automaticThreshold) &&
     best.requiredMatchesSatisfied &&
     unambiguous
   ) {
@@ -2689,7 +2762,7 @@ export function resolveEntityCandidates(
     targetEntityKey = best.entityKey;
     rationale =
       "One candidate met the automatic threshold, all required identifiers, and the ambiguity margin.";
-  } else if (best && best.score >= reviewThreshold) {
+  } else if (best && meetsThreshold(reviewThreshold)) {
     status = "needs_review";
     targetEntityKey = best.entityKey;
     rationale =

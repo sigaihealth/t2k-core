@@ -47,8 +47,6 @@ const policyKey = `${baseline.policyKey}-${runId}`;
 const decisionType = `${template.decisionType}.${runId}`;
 const connectionString =
   process.env.T2K_DATABASE_URL ??
-  process.env.DATABASE_URL ??
-  process.env.T2K_TEST_DATABASE_URL ??
   "postgresql://t2k:t2k@127.0.0.1:55432/t2k_reference";
 
 const actors = {

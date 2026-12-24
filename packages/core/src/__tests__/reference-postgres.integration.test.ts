@@ -1,4 +1,5 @@
-import { Pool } from "pg";
+import { Pool, types } from "pg";
+import { semanticHash } from "../compiler.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -230,7 +231,7 @@ describePostgres("Postgres reference lifecycle", () => {
     );
     lifecycle = new PostgresReferenceLifecycle({ pool });
     expect(await Promise.all([lifecycle.migrate(), lifecycle.migrate()])).toEqual([
-      2, 2,
+      3, 3,
     ]);
     expect(
       (
@@ -238,9 +239,9 @@ describePostgres("Postgres reference lifecycle", () => {
           "SELECT version FROM t2k_reference.schema_migrations ORDER BY version"
         )
       ).rows.map(({ version }) => version)
-    ).toEqual([1, 2]);
+    ).toEqual([1, 3]);
     await expectAcceptanceActivationIndexes();
-    expect(await lifecycle.migrate()).toBe(2);
+    expect(await lifecycle.migrate()).toBe(3);
     await expectAcceptanceActivationIndexes();
   });
 
@@ -319,6 +320,14 @@ describePostgres("Postgres reference lifecycle", () => {
       { rationale: "The dispatch owner authorizes this reversible synthetic action." },
       reviewer
     );
+    if (index === 0) {
+      await expect(lifecycle.openEpisode({
+        episodeKey: `episode:invalid:${key}`, contextKey: context.contextKey,
+        authorizedDecisionId: authorization.id, externalEffect:false,
+      },proposer)).rejects.toBeInstanceOf(ReferenceLifecycleValidationError);
+      await expect(lifecycle.authorizeRecommendation("not-a-uuid", {rationale:"Invalid id"}, reviewer))
+        .rejects.toBeInstanceOf(ReferenceLifecycleValidationError);
+    }
     const episode = await lifecycle.openEpisode(
       {
         episodeKey: `episode:${key}`,
@@ -470,6 +479,21 @@ describePostgres("Postgres reference lifecycle", () => {
       rewardEngine
     );
     expect(assessment.lifecycleStatus).toBe("complete");
+    if (index === 0) {
+      const pendingInput = { ...receiptInput, receiptKey:"pending:" + key, idempotencyKey:"pending:" + key,
+        outcome:"unknown" as const, reconciliationStatus:"pending" as const };
+      const pending = await lifecycle.recordExecutionReceipt(episode.id,pendingInput,proposer);
+      await expect(lifecycle.closeEpisode(episode.id,"Not yet",reviewer)).rejects.toThrow(/Every connector receipt/);
+      const settlement = {outcome:"succeeded" as const,evidence:{source:"fixture://settlement",observed:true},rationale:"Observed terminal outcome."};
+      await expect(lifecycle.settleExecutionReceipt(pending.id,settlement,{actorType:"human",actorId:proposer.actorId.toUpperCase()}))
+        .rejects.toBeInstanceOf(ReferenceLifecycleConflictError);
+      const settled = await lifecycle.settleExecutionReceipt(pending.id,settlement,reviewer);
+      expect(settled).toMatchObject({receiptId:pending.id,outcome:"succeeded"});
+      expect(await lifecycle.settleExecutionReceipt(pending.id,settlement,reviewer)).toEqual(settled);
+      expect(await lifecycle.getExecutionReceiptSettlement(pending.id)).toEqual(settled);
+      await expect(lifecycle.settleExecutionReceipt(pending.id,{...settlement,outcome:"failed"},reviewer)).rejects.toBeInstanceOf(ReferenceLifecycleConflictError);
+      expect((await lifecycle.recordExecutionReceipt(episode.id,pendingInput,proposer)).reconciliationStatus).toBe("pending");
+    }
     await lifecycle.closeEpisode(
       episode.id,
       "Receipt reconciliation and the seven-day observation are complete.",
@@ -502,7 +526,7 @@ describePostgres("Postgres reference lifecycle", () => {
     ).toEqual([{ is_nullable: "YES" }]);
 
     await pool.query(
-      "INSERT INTO t2k_reference.schema_migrations(version) VALUES (3)"
+      "INSERT INTO t2k_reference.schema_migrations(version) VALUES (4)"
     );
     try {
       await expect(lifecycle.migrate()).rejects.toBeInstanceOf(
@@ -510,10 +534,10 @@ describePostgres("Postgres reference lifecycle", () => {
       );
     } finally {
       await pool.query(
-        "DELETE FROM t2k_reference.schema_migrations WHERE version = 3"
+        "DELETE FROM t2k_reference.schema_migrations WHERE version = 4"
       );
     }
-    expect(await lifecycle.migrate()).toBe(2);
+    expect(await lifecycle.migrate()).toBe(3);
 
     await pool.query(
       "DROP INDEX t2k_reference.t2k_reference_reconciliation_acceptance_proposal_uq"
@@ -523,7 +547,7 @@ describePostgres("Postgres reference lifecycle", () => {
        ON t2k_reference.reconciliation_activations(source_proposal_id)`
     );
     await pool.query(
-      "DELETE FROM t2k_reference.schema_migrations WHERE version = 2"
+      "DELETE FROM t2k_reference.schema_migrations WHERE version = 3"
     );
     await expect(lifecycle.migrate()).rejects.toThrow(
       "missing required indexes"
@@ -531,21 +555,21 @@ describePostgres("Postgres reference lifecycle", () => {
     expect(
       (
         await pool.query(
-          "SELECT 1 FROM t2k_reference.schema_migrations WHERE version = 2"
+          "SELECT 1 FROM t2k_reference.schema_migrations WHERE version = 3"
         )
       ).rowCount
     ).toBe(0);
     await pool.query(
       "DROP INDEX t2k_reference.t2k_reference_reconciliation_acceptance_proposal_uq"
     );
-    expect(await lifecycle.migrate()).toBe(2);
+    expect(await lifecycle.migrate()).toBe(3);
     await expectAcceptanceActivationIndexes();
 
     await pool.query(
       `ALTER TABLE t2k_reference.reward_assessments
        ALTER COLUMN observation_set_hash SET NOT NULL`
     );
-    expect(await lifecycle.migrate()).toBe(2);
+    expect(await lifecycle.migrate()).toBe(3);
     expect(
       (
         await pool.query<{ is_nullable: string }>(
@@ -561,13 +585,13 @@ describePostgres("Postgres reference lifecycle", () => {
     await pool.query(
       "DROP INDEX t2k_reference.t2k_reference_reconciliation_acceptance_revision_uq"
     );
-    expect(await lifecycle.migrate()).toBe(2);
+    expect(await lifecycle.migrate()).toBe(3);
     await expectAcceptanceActivationIndexes();
 
     await pool.query(
       "ALTER TABLE t2k_reference.reward_assessments DROP COLUMN observation_set_hash"
     );
-    expect(await lifecycle.migrate()).toBe(2);
+    expect(await lifecycle.migrate()).toBe(3);
     expect(
       (
         await pool.query<{ is_nullable: string }>(
@@ -847,7 +871,7 @@ describePostgres("Postgres reference lifecycle", () => {
     ).toBe(baselineVersion.id);
 
     const snapshot = await lifecycle.snapshot();
-    expect(snapshot.schemaVersion).toBe(2);
+    expect(snapshot.schemaVersion).toBe(3);
     expect(snapshot.episodes).toHaveLength(24);
     expect(snapshot.eventChain).toMatchObject({ valid: true, invalidSequence: null });
     expect(snapshot.rewardAggregates).toEqual(
@@ -2339,7 +2363,7 @@ describePostgres("Postgres reference lifecycle", () => {
     expect(recommendation.proposedAction).toBe("hold");
     const authorization = await lifecycle.authorizeRecommendation(
       recommendation.id,
-      { rationale: "The dispatch owner authorizes the synthetic hold." },
+      { rationale: "The dispatch owner authorizes the synthetic hold.", conditions:[{executionEffect:"internal"}] },
       reviewer
     );
     const episode = await lifecycle.openEpisode(
@@ -2502,12 +2526,23 @@ describePostgres("Postgres reference lifecycle", () => {
         reviewer
       )
     ).rejects.toThrow("deployPromotion");
-    await expect(
+    const deployResults = await Promise.allSettled([
+      lifecycle.deployPromotion(staged.promotion.id, promoter),
       lifecycle.deployPromotion(staged.promotion.id, promoter)
-    ).resolves.toMatchObject({ lifecycleStatus: "deployed" });
+    ]);
+    expect(deployResults.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    const secondDeployment = deployResults.find(result => result.status === "rejected");
+    expect(secondDeployment?.status === "rejected" && secondDeployment.reason).toBeInstanceOf(ReferenceLifecycleConflictError);
     expect(
       (await lifecycle.getActivePolicy("operations.dispatch_overflow"))?.version.id
     ).toBe(staged.policyVersion.id);
+    await expect(lifecycle.deployPolicyVersion("harborlight-dispatch",baselineVersion.policyVersion,promoter))
+      .rejects.toThrow(/previously deployed/);
+    const stagedContext = await lifecycle.createDecisionContext({
+      contextKey:"staged:rollback-context",question:"Synthetic rollback case",
+      decisionType:"operations.dispatch_overflow",stateSnapshot:{facts:[{objectValue:0.2}]},
+      objective:{},learningContract
+    },proposer);
     await lifecycle.rollbackPromotion(
       staged.promotion.id,
       "Restore the exact parent after the staged deployment exercise.",
@@ -2517,6 +2552,8 @@ describePostgres("Postgres reference lifecycle", () => {
       (await lifecycle.getActivePolicy("operations.dispatch_overflow"))?.version.id
     ).toBe(baselineVersion.id);
 
+    await expect(lifecycle.recommend(stagedContext.contextKey,{recommendationKey:"rollback:stale"},proposer))
+      .rejects.toThrow(/rolled-back/);
     const snapshot = await lifecycle.snapshot();
     expect(snapshot.rewardAggregates).toContainEqual(
       expect.objectContaining({
@@ -2579,7 +2616,7 @@ describePostgres("Postgres reference lifecycle", () => {
         behaviorProbability: 1,
       }, proposer);
       const authorization = await lifecycle.authorizeRecommendation(
-        recommendation.id, { rationale: "Approve synthetic hold." }, reviewer
+        recommendation.id, { rationale: "Approve synthetic hold.", conditions:[{executionEffect:"internal"}] }, reviewer
       );
       const opened = await lifecycle.openEpisode({
         episodeKey: key,
@@ -2738,6 +2775,28 @@ describePostgres("Postgres reference lifecycle", () => {
     }
   });
 
+  it("does not promote a high-pressure action never observed in that changed slice", async () => {
+    const candidate = await lifecycle.createCandidate({
+      candidateKey: "cold-start-support",policyKey:"harborlight-dispatch",
+      sourcePolicyVersionId:baselineVersion.id,proposedPolicyVersion:"1.3.99",
+      // Hold is observed at low pressure only. It cannot borrow that support
+      // for high-pressure decisions that formerly chose overtime.
+      proposedSpecification:{referencePolicy:{rules:[],defaultAction:"hold",evaluation}},
+      trainingEpisodeIds,rationale:"Synthetic cold-start support negative control.",
+    },proposer);
+    const replay=await lifecycle.evaluateCandidate(candidate.id,{evaluationKey:"cold-start-support",holdoutEpisodeIds},evaluator);
+    expect(replay.lifecycleStatus).toBe("needs_review");
+    expect(replay.metrics.candidate.coverage).toBe(0.2);
+    expect(replay.metrics.improvementConfidenceLower).toBeGreaterThan(evaluation.minimumImprovement);
+    expect(replay.metrics.changedActionSupport).toEqual([{
+      baselineAction:"authorize_overtime",candidateAction:"hold",episodeCount:16,
+      baselineMatchingEpisodes:10,candidateMatchingEpisodes:0,baselineCoverage:0.625,candidateCoverage:0,sufficient:false,
+    }]);
+    await expect(lifecycle.promoteCandidate(candidate.id,{reviewRationale:"Cold start must not promote.",deploy:true},promoter))
+      .rejects.toThrow(/passing evaluation/);
+    expect((await lifecycle.getActivePolicy("operations.dispatch_overflow"))?.version.id).toBe(baselineVersion.id);
+  });
+
   it("checks the promoted rollback target before changing any active version", async () => {
     const deploy = async (
       version: string,
@@ -2763,8 +2822,22 @@ describePostgres("Postgres reference lifecycle", () => {
       }, promoter);
       return { ...deployed, replay };
     };
+    // The old fixture used an unobserved high-pressure hold action, which
+    // appeared to improve simply by avoiding negative overtime contributions.
+    // Construct two synthetic, genuinely supported changed slices instead.
+    // This is a deterministic test of rollback plumbing, not policy training.
+    const firstSlice = [
+      ...Array.from({length:5},(_,i)=>0.61+i*0.01),
+      ...Array.from({length:3},(_,i)=>0.72+i*0.01),
+    ];
     const prior = await deploy("1.3.2", baselineVersion, {
-      referencePolicy: { rules: [], defaultAction: "hold", evaluation },
+      referencePolicy: {
+        rules: [
+          {all:[{path:"facts.0.objectValue",operator:"in",value:firstSlice}],action:"rebalance_route"},
+          ...baselineSpecification.referencePolicy.rules,
+        ],
+        defaultAction: "hold", evaluation,
+      },
     });
     const current = await deploy("1.3.3", prior.policyVersion, candidateSpecification);
     const rollback = () => lifecycle.rollbackPromotion(
@@ -2795,9 +2868,9 @@ describePostgres("Postgres reference lifecycle", () => {
     expect(await activeId()).toBe(baselineVersion.id);
   });
 
-  it("does not record v2 when a required reconciliation constraint is missing", async () => {
+  it("does not record v3 when a required reconciliation constraint is missing", async () => {
     await pool.query(
-      "DELETE FROM t2k_reference.schema_migrations WHERE version = 2"
+      "DELETE FROM t2k_reference.schema_migrations WHERE version = 3"
     );
     await pool.query(
       `ALTER TABLE t2k_reference.reconciliation_activations
@@ -2809,7 +2882,7 @@ describePostgres("Postgres reference lifecycle", () => {
     expect(
       (
         await pool.query(
-          "SELECT 1 FROM t2k_reference.schema_migrations WHERE version = 2"
+          "SELECT 1 FROM t2k_reference.schema_migrations WHERE version = 3"
         )
       ).rowCount
     ).toBe(0);
@@ -2821,7 +2894,7 @@ describePostgres("Postgres reference lifecycle", () => {
          id, canonical_object_id
        )`
     );
-    expect(await lifecycle.migrate()).toBe(2);
+    expect(await lifecycle.migrate()).toBe(3);
   });
 
   it("keeps 0.4.1 inserts compatible while quarantining the latest unbound assessment", async () => {
@@ -2947,4 +3020,126 @@ describePostgres("Postgres reference lifecycle", () => {
 
     expect(await aggregateEpisodeCount()).toBe(before - 2);
   });
+  it("binds the validated pre-await policy/context snapshots to canonical persisted evidence and an independently retained event prefix", async () => {
+    const policyKey = "synthetic-frozen-integrity";
+    await lifecycle.createPolicy({ policyKey, label:"Synthetic integrity fixture", decisionType:policyKey }, proposer);
+    const spec = structuredClone(behaviorSpecification);
+    const mutableReward = structuredClone(rewardSpec);
+    const pendingPolicy = lifecycle.createPolicyVersion(policyKey, {
+      policyVersion:"1.0.0", learningMode:"supervised_feedback", specification:spec, rewardSpec:mutableReward,
+      rationale:"Frozen policy fixture.",
+    }, proposer);
+    // Ordinary caller reuse of its object after API invocation must not alter
+    // the validated artifact while the persistence promise acquires a client.
+    spec.referencePolicy.defaultAction = "rebalance_route";
+    mutableReward[0]!.weight = 2;
+    const version = await pendingPolicy;
+    expect(version.specification).toEqual(behaviorSpecification);
+    expect(version.rewardSpec).toEqual(rewardSpec);
+    expect(version.contentHash).toBe(semanticHash({ policyKey, policyVersion:version.policyVersion,
+      learningMode:version.learningMode, specification:version.specification, rewardSpec:version.rewardSpec, parentContentHash:null }));
+    await lifecycle.acceptPolicyVersion(policyKey, version.policyVersion, "Independent fixture review.", reviewer);
+    await lifecycle.deployPolicyVersion(policyKey, version.policyVersion, reviewer);
+    const stateSnapshot = { facts:[{ objectValue:0.2 }] };
+    const objective = { maximize:"original" };
+    const authority = { domain:"original" };
+    const constraints = ["original"];
+    const mutableContract = structuredClone(learningContract);
+    const creation = lifecycle.createDecisionContext({ contextKey:"synthetic-frozen-context",question:"  Trim this question  ",
+      decisionType:policyKey,stateSnapshot,objective,requiredAuthority:authority,constraints,learningContract:mutableContract }, proposer);
+    stateSnapshot.facts[0]!.objectValue = 0.9;
+    objective.maximize = "changed"; authority.domain = "changed"; constraints.push("changed");
+    mutableContract.rewardSpec[0]!.weight = 3;
+    const context = await creation;
+    expect(context).toMatchObject({ question:"Trim this question", stateSnapshot:{facts:[{objectValue:0.2}]},
+      objective:{maximize:"original"}, requiredAuthority:{domain:"original"},constraints:["original"],learningContract });
+    expect(context.contextHash).toBe(semanticHash({
+      contextKey: context.contextKey, question:context.question, decisionType:context.decisionType,
+      stateSnapshot:context.stateSnapshot, objective:context.objective, constraints:context.constraints,
+      requiredAuthority:context.requiredAuthority, learningContract:context.learningContract,
+      activePolicy:{policyVersionId:version.id, policyVersion:version.policyVersion,
+        contentHash:version.contentHash,specification:version.specification},
+    }));
+    const anchor = await lifecycle.verifyEventChain();
+    expect(anchor.valid).toBe(true);
+    const recommendation = await lifecycle.recommend(context.contextKey, {recommendationKey:"synthetic-frozen-recommend"}, proposer);
+    expect(recommendation.proposedAction).toBe("hold");
+    const authorization = await lifecycle.authorizeRecommendation(recommendation.id,{rationale:"Independent fixture.",conditions:[{executionEffect:"internal"}]},reviewer);
+    const episode = await lifecycle.openEpisode({episodeKey:"synthetic-frozen-episode", contextKey:context.contextKey,
+      authorizedDecisionId:authorization.id,externalEffect:false},proposer);
+    expect(episode.stateSnapshot).toEqual(context.stateSnapshot);
+    expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({valid:true,invalidPolicyVersionIds:[],invalidContextIds:[]});
+    expect(await lifecycle.verifyEventChain({eventCount:anchor.eventCount,headHash:anchor.headHash})).toMatchObject({valid:true,anchorMatched:true});
+    expect(await lifecycle.verifyEventChain({eventCount:anchor.eventCount,headHash:"a".repeat(64)})).toMatchObject({valid:false,anchorMatched:false,invalidSequence:null});
+    expect(await lifecycle.verifyEventChain({eventCount:anchor.eventCount+1000,headHash:anchor.headHash})).toMatchObject({valid:false,anchorMatched:false});
+    await expect(lifecycle.verifyEventChain({eventCount:-1,headHash:anchor.headHash})).rejects.toThrow("anchor");
+  });
+  it("keeps receipt hashes and event verification stable across timezone, parser and isolation settings", async () => {
+    const independent = new Pool({
+      connectionString:databaseUrl,
+      max:4,
+      options:"-c timezone=America/Los_Angeles -c default_transaction_isolation=repeatable\\ read",
+      types:{getTypeParser:(oid:number,format?: "text" | "binary") =>
+        oid === 1184 && format !== "binary" ? ((raw:string) => raw) : types.getTypeParser(oid,format as "text")}
+    });
+    const independentLifecycle = new PostgresReferenceLifecycle({pool:independent});
+    try {
+      const config = await independent.query("SHOW default_transaction_isolation");
+      expect(config.rows[0]?.default_transaction_isolation).toBe("repeatable read");
+      const anchor = await lifecycle.verifyEventChain();
+      const unicodeActor = {actorType:"human" as const,actorId:"human:révision-审查-😀"};
+      await expect(independentLifecycle.createPolicy({policyKey:"invalid-unicode",decisionType:"invalid-unicode",
+        label:"Invalid\uD800"},unicodeActor)).rejects.toBeInstanceOf(ReferenceLifecycleValidationError);
+
+      const policies = await Promise.all(Array.from({length:5}, (_, index) =>
+        independentLifecycle.createPolicy({policyKey:"timezone:"+index,
+          decisionType:"timezone:"+index,label:"Épreuve 中文 "+index},unicodeActor)
+      ));
+      expect(policies.every(policy=>policy.createdAt.endsWith("Z"))).toBe(true);
+      expect(await independentLifecycle.verifyEventChain({eventCount:anchor.eventCount,headHash:anchor.headHash}))
+        .toMatchObject({valid:true,anchorMatched:true,eventCount:anchor.eventCount+5});
+      const active = await lifecycle.getActivePolicy("operations.dispatch_overflow");
+      const independentActive = await independentLifecycle.getActivePolicy("operations.dispatch_overflow");
+      expect(independentActive?.version.deployedAt).toBe(active?.version.deployedAt);
+      expect(independentActive?.version.deployedAt).toMatch(/Z$/);
+      const receipt = (await pool.query("SELECT id FROM t2k_reference.execution_receipts ORDER BY id LIMIT 1")).rows[0]!;
+      const create = (key:string, runtime:PostgresReferenceLifecycle) => {
+        const body = {proposalKey:key, objectType:"timezone-test",objectKey:key,
+          proposedContent:{fixture:true},evidence:{source:"fixture://timezone",unicode:"é审查😀"},
+          executionReceiptIds:[receipt.id],requiredReviewerRole:"reviewer",rationale:"Check UTC projection."};
+        return runtime.createReconciliationProposal({...body,idempotencyKey:key,proposalHash:computeReferenceReconciliationProposalHash(body)},unicodeActor);
+      };
+      const [utc,other] = await Promise.all([create("timezone:utc", lifecycle),create("timezone:west",independentLifecycle)]);
+      expect(other.executionReceipts[0]?.receiptDigest).toBe(utc.executionReceipts[0]?.receiptDigest);
+      expect(other.executionReceipts[0]?.receiptSnapshot).toEqual(utc.executionReceipts[0]?.receiptSnapshot);
+      expect((await independentLifecycle.verifyEventChain()).valid).toBe(true);
+    } finally { await independent.end(); }
+  });
+
+  it("settles a sole unknown connector receipt without altering original delivery", async () => {
+    const context = await lifecycle.createDecisionContext({
+      contextKey:"sole-pending-context",question:"Reconcile synthetic delivery",
+      decisionType:"operations.dispatch_overflow",stateSnapshot:{facts:[{objectValue:0.2}]},
+      objective:{},learningContract
+    },proposer);
+    const recommendation = await lifecycle.recommend(context.contextKey,{recommendationKey:"sole-pending-recommendation"},proposer);
+    const authorization = await lifecycle.authorizeRecommendation(recommendation.id,{rationale:"Review synthetic effect"},reviewer);
+    const episode = await lifecycle.openEpisode({episodeKey:"sole-pending-episode",contextKey:context.contextKey,
+      authorizedDecisionId:authorization.id},proposer);
+    const delivery = {receiptKey:"sole-pending",idempotencyKey:"sole-pending",connectorRef:"synthetic",
+      outcome:"unknown" as const,reconciliationStatus:"pending" as const,
+      requestHash:"synthetic-request",responseHash:"synthetic-response",rollbackContract:{restore:true},
+      receivedAt:"2026-02-01T00:00:00Z"};
+    const original = await lifecycle.recordExecutionReceipt(episode.id,delivery,proposer);
+    await lifecycle.recordObservation(episode.id,{measureRef:rewardSpec[0]!.measureRef,
+      observedValue:0.8,baselineValue:0.7,unit:"ratio",observationWindow:"7d",
+      sourceRefs:["fixture://external-observation"], observedAt:"2026-02-03T00:00:00Z"},proposer);
+    await lifecycle.assessReward(episode.id,{assessmentKey:"sole-pending",attribution:{method:"synthetic"}},rewardEngine);
+    await expect(lifecycle.closeEpisode(episode.id,"Still unresolved",reviewer)).rejects.toThrow(/reconciled receipt/);
+    await lifecycle.settleExecutionReceipt(original.id,{outcome:"succeeded",
+      evidence:{source:"fixture://terminal-confirmation"},rationale:"Independent terminal evidence"},reviewer);
+    await expect(lifecycle.closeEpisode(episode.id,"Terminal and observed",reviewer)).resolves.toMatchObject({lifecycleStatus:"closed"});
+    expect(await lifecycle.recordExecutionReceipt(episode.id,{...delivery,receivedAt:"2026-01-31T16:00:00-08:00"},proposer)).toEqual(original);
+  });
+
 });
