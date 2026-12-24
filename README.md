@@ -47,16 +47,17 @@ network, private packs, and customer data are separate products.
   for opt-in lifecycle writes, four non-mutating integration tools, and no
   agent-accessible human-governance transitions.
 
-## Coordinated 0.11 stable release draft
+## Current release: stable 0.11 and replay v2 candidate
 
-The source checkout prepares Core **0.11.0**, MCP **0.6.0**, and
-create-t2k **0.7.0**, with exact Core 0.11.0 pins in both dependent
-packages and both scaffold profiles. These stable versions are **not
-published or accepted for hosted Studio by this draft**. The public
-coordinated RCs are the separately versioned Core 0.11.0-rc.2,
-MCP 0.6.0-rc.1 and create-t2k 0.7.0-rc.1. The prior stable packages
-remain usable until independently verified stable publication.
-See the [stable draft release and migration notes](docs/releases/0.11.0.md).
+The verified stable cohort is Core **0.11.0**, MCP **0.6.0**, and
+create-t2k **0.7.0**. This source checkout stages the next coordinated
+candidate, Core **0.12.0-rc.1**, MCP **0.7.0-rc.1**, and create-t2k
+**0.8.0-rc.1**, with exact Core candidate pins in both dependent packages and
+both scaffold profiles. The candidate is not yet published or accepted by
+Studio. Reference replay v2 is additive, non-authorizing and requires a
+complete reviewed baseline contract; v1 receipt semantics are unchanged.
+See the [candidate notes](docs/releases/0.12.0-rc.1.md) and
+[stable release notes](docs/releases/0.11.0.md).
 
 ### Core 0.10 stable release
 
@@ -88,10 +89,7 @@ replaying stored assessments or reusing accepted graph functions.
 
 ## Quick Start
 
-Requirements: Node.js 20.10 or newer and npm. The following stable-version
-commands are for use **after** the coordinated stable registry artifacts
-are independently verified. To test the current public RC cohort, pin
-create-t2k 0.7.0-rc.1 (or retain the prior stable 0.6.0).
+Requirements: Node.js 20.10 or newer and npm. The following commands use the verified stable cohort. To try replay v2, follow the candidate notes after its separate registry verification.
 
 ```bash
 npx create-t2k@0.7.0 my-decision-loop
@@ -243,11 +241,7 @@ persistence or agent writes.
 
 ## Install the Packages
 
-**This source branch prepares the 0.11.0 stable release; stable registry publication and stable host acceptance are pending.** Use the commands below only after the exact stable
-registry artifacts are verified. The independently published RC cohort
-remains separately versioned on `next`; prior stable users can continue
-pinning Core 0.10.0 and MCP 0.5.0. The [stable migration notes](docs/releases/0.11.0.md)
-describe exact coordinated pins, preserved receipts and pending host gates.
+**The commands below install the verified 0.11.0 stable cohort.** The 0.12.0 replay v2 candidate requires separate registry verification and host acceptance. The [stable migration notes](docs/releases/0.11.0.md) describe exact coordinated pins and preserved receipts.
 
 
 The canonical npm package is `@t2kai/core`. The namespace mirrors `t2k.ai`;

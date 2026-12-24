@@ -18,9 +18,9 @@ const releaseVersion = /^\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$/;
 const sha = /^[a-f0-9]{40}$/;
 assert.ok(["next","latest"].includes(target.channel), "Specify --channel next or latest.");
 const packages = [
-  { key:"core", name:"@t2kai/core", latestBefore:"0.10.0", coordinatedStable:"0.11.0", coordinatedRc:"0.11.0-rc.2" },
-  { key:"mcp", name:"@t2kai/mcp", latestBefore:"0.5.0", coordinatedStable:"0.6.0", coordinatedRc:"0.6.0-rc.1" },
-  { key:"scaffold", name:"create-t2k", latestBefore:"0.6.0", coordinatedStable:"0.7.0", coordinatedRc:"0.7.0-rc.1" }
+  { key:"core", name:"@t2kai/core", latestBefore:"0.10.0", coordinatedStable:"0.11.0", coordinatedRc:"0.11.0-rc.2", replayRc:"0.12.0-rc.1" },
+  { key:"mcp", name:"@t2kai/mcp", latestBefore:"0.5.0", coordinatedStable:"0.6.0", coordinatedRc:"0.6.0-rc.1", replayRc:"0.7.0-rc.1" },
+  { key:"scaffold", name:"create-t2k", latestBefore:"0.6.0", coordinatedStable:"0.7.0", coordinatedRc:"0.7.0-rc.1", replayRc:"0.8.0-rc.1" }
 ].filter(p => target[p.key]);
 assert.equal(packages[0]?.key,"core","Core must be verified first.");
 for (const p of packages) {
@@ -50,7 +50,10 @@ try {
     assert.equal(metadata.dist?.attestations?.provenance?.predicateType,"https://slsa.dev/provenance/v1");
     assert.equal(new URL(metadata.dist.attestations.url).origin,"https://registry.npmjs.org");
     assert.equal(tags[target.channel],p.version,"Expected package channel does not point to the exact version.");
-    if(target.channel==="next") assert.equal(tags.latest,p.latestBefore,"Prerelease unexpectedly changed stable latest.");
+    if(target.channel==="next") {
+      assert.ok([p.coordinatedRc,p.replayRc].includes(p.version),"Unknown prerelease preservation contract.");
+      assert.equal(tags.latest,p.version===p.replayRc?p.coordinatedStable:p.latestBefore,"Prerelease unexpectedly changed stable latest.");
+    }
     if(target.channel==="latest"&&p.version===p.coordinatedStable)assert.equal(tags.next,p.coordinatedRc,"Stable publication unexpectedly changed the coordinated RC next tag.");
     if(p.key==="mcp") assert.equal(metadata.dependencies?.["@t2kai/core"],target.core,"MCP registry dependency is not exact Core candidate.");
     print("registry",{package:p.name,version:p.version,gitHead:p.commit,integrity:metadata.dist.integrity,provenance:metadata.dist.attestations.url,tags});
@@ -80,6 +83,29 @@ try {
   const coreSmoke=path.join(install,"core-smoke.mjs");
   fs.writeFileSync(coreSmoke,`import assert from "node:assert/strict"; import {evaluateReferencePolicy} from "@t2kai/core"; assert.equal(evaluateReferencePolicy({referencePolicy:{rules:[],defaultAction:"hold",evaluation:{minimumEpisodes:20}}},{}),"hold");`);
   node([coreSmoke],install);
+  if (target.core === "0.12.0-rc.1") {
+    const replaySmoke=path.join(install,"replay-v2-smoke.mjs");
+    fs.writeFileSync(replaySmoke,`import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+import {readFileSync} from "node:fs";
+import {evaluateReferenceReplayV2 as rootReplay} from "@t2kai/core";
+import {REFERENCE_REPLAY_V2_FORMAT,evaluateReferenceReplayV2,hashReferenceReplayV2Inputs,hashReferenceReplayV2ReviewedBaseline,verifyReferenceReplayV2Result} from "@t2kai/core/reference-replay-v2";
+const req=createRequire(import.meta.url),manifest=JSON.parse(readFileSync(req.resolve("@t2kai/core/package.json"),"utf8"));
+assert.equal(rootReplay,evaluateReferenceReplayV2);
+assert.match(manifest.t2kReasoningBuild.buildHash,/^[a-f0-9]{64}$/);
+const evaluation={minimumEpisodes:20,minimumImprovement:0,confidenceZ:1.96,minimumCoverage:.2};
+const policy=defaultAction=>({referencePolicy:{rules:[],defaultAction,evaluation}});
+const inputs={baselineSpecification:policy("old"),candidateSpecification:policy("new"),episodes:Array.from({length:20},(_,i)=>({episodeId:"synthetic-"+i,state:{},loggedAction:i%2?"new":"old",scalarReward:i%2?1:-1,learningMode:"supervised_feedback",behaviorProbability:null,guardrailViolation:false}))};
+const hashes=hashReferenceReplayV2Inputs(inputs),reviewedBaseline={baselineSpecificationHash:hashes.baselineSpecificationHash,evaluation,reviewArtifactHash:"a".repeat(64)};
+const engineIdentity={packageName:"@t2kai/core",version:manifest.version,buildHash:manifest.t2kReasoningBuild.buildHash};
+const envelope={format:REFERENCE_REPLAY_V2_FORMAT,mode:"strict",...inputs,hashes,reviewedBaseline,reviewedBaselineHash:hashReferenceReplayV2ReviewedBaseline(reviewedBaseline),engineIdentity};
+const receipt=evaluateReferenceReplayV2(envelope);
+assert.equal(receipt.eligibleForReview,true);assert.equal(receipt.authorization,"not_authorized");
+assert.equal(verifyReferenceReplayV2Result(envelope,receipt,{engineIdentity,contractHash:receipt.contractHash,resultHash:receipt.resultHash}),true);
+assert.equal(verifyReferenceReplayV2Result(envelope,{...receipt,authorization:"authorized"}),false);
+console.log(JSON.stringify({version:manifest.version,buildHash:engineIdentity.buildHash,authorization:receipt.authorization}));`);
+    print("replay-v2-clean-registry",JSON.parse(node([replaySmoke],install)));
+  }
   if(target.mcp) {
     const mcpSmoke=path.join(install,"mcp-smoke.mjs"), mcpManifest=read(req.resolve("@t2kai/mcp/package.json"));
     const mcpBin=path.join(path.dirname(req.resolve("@t2kai/mcp/package.json")),mcpManifest.bin["t2k-mcp"]);

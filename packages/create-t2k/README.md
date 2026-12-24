@@ -2,12 +2,7 @@
 
 Create a runnable local T2K project with a synthetic ontology, accepted facts,
 a Decision Context, two executable policies, and disjoint replay evidence.
-The existing decision-loop project remains the default profile. This stable
-release draft pins Core 0.11.0 exactly in both profiles; use the 0.7.0
-commands only after the exact stable registry artifacts are verified.
-The separately published RC is create-t2k 0.7.0-rc.1 with Core
-0.11.0-rc.2; prior stable users can continue using create-t2k 0.6.0
-(Core 0.8.0). Hosted Studio acceptance is not established by this draft.
+The existing decision-loop project remains the default profile. This candidate pins Core 0.12.0-rc.1 exactly in both profiles. The 0.7.0 commands below use the verified stable scaffold with Core 0.11.0. Use candidate create-t2k 0.8.0-rc.1 only after separate registry verification. Hosted Studio candidate acceptance is not established.
 
 ```bash
 npx create-t2k@0.7.0 my-decision-loop

@@ -39,6 +39,16 @@ performed separately by the mandatory API step after the tag is pushed.
 
 ## Release channels and dependency order
 
+### Reference replay v2 candidate
+
+The coordinated candidate is Core 0.12.0-rc.1, MCP 0.7.0-rc.1 and
+create-t2k 0.8.0-rc.1. See [candidate notes](releases/0.12.0-rc.1.md).
+Publish only to next after protected main and release preconditions; keep the
+already verified stable cohort 0.11.0 / 0.6.0 / 0.7.0 on latest. Verify Core
+first with the exact signed release commit, then each downstream package with
+the registry-only verifier. No existing tag is moved, no historic receipt is
+rewritten, and no host runtime is activated by the package release.
+
 `scripts/release-channel.mjs` reads the package name/version and requires the
 exact pushed tag. Canonical stable SemVer publishes with explicit `--tag latest`;
 every canonical prerelease publishes with explicit `--tag next`. Missing tags,
