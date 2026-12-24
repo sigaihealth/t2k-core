@@ -8,7 +8,7 @@ It is neither new approval nor a fresh evaluation.
 
 The reference PostgreSQL runtime verifies the current and restored frozen
 policy hashes/parent binding, exact historical promotion-and-deployment
-events, actor identity separation, and lifecycle event-chain integrity.
+events, actor identity separation, original bound evaluation events and lifecycle event-chain integrity. All bound promotion passes verify the original evaluator and replay evidence hash against the immutable audit event, not only a current recomputation.
 A prior promoted target must retain the exact bound replay receipt and
 unchanged source/holdout/training evidence; a direct prior policy must retain
 its proposal, acceptance and deployment. Rewriting a rollback pointer to
