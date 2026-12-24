@@ -368,6 +368,50 @@ describe("semantic utilities", () => {
       satisfiesOntologyVersionRange("1.4.2-beta.10", ">=1.4.2-beta.2 <1.4.2")
     ).toBe(true);
   });
+
+  it("names a range it cannot read instead of calling the pack missing", () => {
+    const compile = (version: string, required = true, packs = ["base"]) =>
+      compileOntologyPackSet({
+        manifests: [
+          ...packs.map((ontologyId) => manifest({ ontologyId, ontologyVersion: "1.4.0" })),
+          manifest({ ontologyId: "top", extends: [{ ontologyId: "base", version, required }] }),
+        ],
+        roots: [{ ontologyId: "top", version: "*" }],
+      });
+    const found = (result: ReturnType<typeof compile>) =>
+      [result.status, ...result.diagnostics.map((item) => `${item.level} ${item.code}`)];
+
+    for (const range of ["1.4.0", "1.4", "=1.4.0", "^1.0.0", "^1.4", "~1.4.0", ">=1.0.0 <2.0.0", " * ", "latest"]) {
+      expect([range, ...found(compile(range))]).toEqual([range, "valid"]);
+    }
+    for (const range of [
+      "^1", "~1", "1", "v1.4.0", "1.x", "1.4.x", ">= 1.0.0", ">=1", ">=1.0.0 <2", "1.0.0 <2.0.0", "1.0.0 - 2.0.0",
+      "^1.0.0 || ^2.0.0", "^01.0.0", "1.4.0-", "nonsense",
+    ]) {
+      expect(satisfiesOntologyVersionRange("1.4.0", range)).toBe(false);
+      expect([range, ...found(compile(range))]).toEqual([range, "invalid", "error unsupported_version_range"]);
+      // An optional dependency still only warns, and the packs that resolve are the same.
+      const optional = compile(range, false);
+      expect(found(optional)).toEqual(["valid", "warning unsupported_version_range"]);
+      expect(optional.packs.map((pack) => pack.ontologyId)).toEqual(["top"]);
+    }
+    expect(compile("^1").diagnostics[0]).toMatchObject({
+      ontologyId: "base",
+      message: expect.stringContaining("top@1.0.0 requires base at ^1, but this form of version range is not supported."),
+    });
+    expect(found(compile("^2.0.0"))).toEqual(["invalid", "error missing_dependency"]);
+    expect(found(compile("^2.0.0", false))).toEqual(["valid", "warning missing_optional_dependency"]);
+    expect(found(compile("^1.0.0", true, []))).toEqual(["invalid", "error missing_dependency"]);
+
+    const root = compileOntologyPackSet({
+      manifests: [manifest({ ontologyId: "base" })],
+      roots: [{ ontologyId: "base", version: "1.x" }],
+      mode: "deployment",
+    });
+    expect(root.diagnostics).toMatchObject([
+      { level: "error", code: "unsupported_version_range", message: expect.stringContaining("Root resolution requires base at 1.x") },
+    ]);
+  });
 });
 
 describe("governed declarations and resolution", () => {

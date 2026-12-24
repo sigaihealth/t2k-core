@@ -4,6 +4,13 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
+## [Unreleased]
+
+- Report a dependency or root version range in a form that the compiler does
+  not read, such as `^1`, `1.x` or `>= 1.0.0`, as `unsupported_version_range`.
+  It was reported as `missing_dependency` or `missing_optional_dependency`.
+  Accepted ranges, selected packs and resolution hashes are unchanged.
+
 ## [0.12.0-rc.1] — candidate preparation (unpublished)
 
 - Add bounded, versioned strict reference replay and exact hash-bound receipt
