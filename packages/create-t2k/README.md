@@ -2,13 +2,15 @@
 
 Create a runnable local T2K project with a synthetic ontology, accepted facts,
 a Decision Context, two executable policies, and disjoint replay evidence.
-The existing decision-loop project remains the default profile. This candidate
-pins Core 0.11.0-rc.2 in both profiles; use these commands only after the
-registry artifacts are verified. Stable users can continue using
-create-t2k 0.6.0 (Core 0.8.0).
+The existing decision-loop project remains the default profile. This stable
+release draft pins Core 0.11.0 exactly in both profiles; use the 0.7.0
+commands only after the exact stable registry artifacts are verified.
+The separately published RC is create-t2k 0.7.0-rc.1 with Core
+0.11.0-rc.2; prior stable users can continue using create-t2k 0.6.0
+(Core 0.8.0). Hosted Studio acceptance is not established by this draft.
 
 ```bash
-npx create-t2k@0.7.0-rc.1 my-decision-loop
+npx create-t2k@0.7.0 my-decision-loop
 cd my-decision-loop
 npm start
 ```
@@ -46,7 +48,7 @@ reward evaluation to an MCP host, add:
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.6.0-rc.1"]
+      "args": ["-y", "@t2kai/mcp@0.6.0"]
     }
   }
 }
@@ -59,7 +61,7 @@ before enabling database access or agent writes.
 Use `--no-install` to generate files without running `npm install`:
 
 ```bash
-npx create-t2k@0.7.0-rc.1 my-decision-loop --no-install
+npx create-t2k@0.7.0 my-decision-loop --no-install
 ```
 
 The normal command installs dependencies for you. Run `npm install` inside the
@@ -73,7 +75,7 @@ is required.
 Generate a focused, fully synthetic source-integration project explicitly:
 
 ```bash
-npx create-t2k@0.7.0-rc.1 my-integration-hub --profile integration-hub
+npx create-t2k@0.7.0 my-integration-hub --profile integration-hub
 cd my-integration-hub
 npm start
 ```
