@@ -29,7 +29,40 @@ subpaths are server-side modules.
 
 Source mapping, canonical reconciliation, entity resolution, purpose-access,
 and persisted reconciliation-review APIs remain available in this
-`@t2kai/core@0.8.2` stable release.
+`@t2kai/core@0.9.0` stable release.
+
+## OWL proof queries
+
+Core 0.9.0 adds an optional, dependency-free `@t2kai/core/owl-proofs` entry
+point. Pass RDF/JS quads for one asserted graph, including blank nodes in
+OWL lists. The compiler generates a bounded SPARQL query for proof rows.
+The verifier independently checks the returned proofs against the asserted
+quads. It does not establish completeness of the returned set.
+
+```ts
+import { compileOwlProofs, verifyOwlProofs } from "@t2kai/core/owl-proofs";
+
+// The caller supplies a parser, an execution engine and a result decoder.
+const asserted = Array.from(assertedQuads);
+const { query } = compileOwlProofs(asserted, snapshotIri);
+const proofs = await runAndDecodeProofQuery(query);
+if (proofs.length > 2000 || !verifyOwlProofs(independentQuads, proofs)) {
+  throw new Error("Incomplete or unsupported proof result");
+}
+```
+
+Query the same snapshot with implicit facts excluded. The verifier takes
+an independently read copy of the same graph. Preserve OWL declarations and
+RDF lists in both copies. Each property chain proof identifies the
+conclusion (`s`, `p`, `o`), intermediate resource (`via`), asserted
+predicates (`a` and `b`) and traversal direction in `rule`. For example,
+`propertyChainRF` follows the first assertion in reverse, then follows the
+second forward.
+
+Recompile after editing the ontology. This bounded profile accepts chains
+of exactly two properties. Use a full OWL reasoner for conclusions beyond
+the supported proof patterns. Requests and responses stay in the caller’s
+control. This module does no I/O.
 
 ## Experimental graph reasoning
 

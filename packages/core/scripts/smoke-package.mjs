@@ -22,6 +22,7 @@ import {
   reconcileCanonicalRecords,
 } from "@t2kai/core";
 import { compileOntologyPackSet } from "@t2kai/core/compiler";
+import { compileOwlProofs, verifyOwlProofs } from "@t2kai/core/owl-proofs";
 import {
   compileGraphFunction,
   executeGraphFunction,
@@ -36,6 +37,33 @@ import {
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import Ajv from "ajv";
+
+// Exercise the public subpath from the installed archive.
+const ns = "https://example.org/order/";
+const rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const owl = "http://www.w3.org/2002/07/owl#";
+const term = (value) => value.startsWith("_:")
+  ? { termType: "BlankNode", value: value.slice(2) }
+  : { termType: "NamedNode", value };
+const quad = (s, p, o) => ({ subject: term(s), predicate: term(p), object: term(o) });
+const facts = [
+  quad(ns + "includesProduct", owl + "propertyChainAxiom", "_:1"),
+  quad("_:1", rdf + "first", ns + "hasLine"),
+  quad("_:1", rdf + "rest", "_:2"),
+  quad("_:2", rdf + "first", ns + "product"),
+  quad("_:2", rdf + "rest", rdf + "nil"),
+  quad(ns + "hasLine", owl + "inverseOf", ns + "lineOf"),
+  quad(ns + "L", ns + "lineOf", ns + "O"),
+  quad(ns + "L", ns + "product", ns + "P"),
+];
+const proofProgram = compileOwlProofs(facts);
+assert.ok(proofProgram.query.includes(ns + "includesProduct"));
+const path = proofProgram.chains.find(c => c.rule === "propertyChainRF");
+assert.ok(path);
+const proof = { ...path, s: ns + "O", via: ns + "L", o: ns + "P" };
+assert.equal(verifyOwlProofs(facts, [proof]), true);
+assert.equal(verifyOwlProofs(facts.slice(1), [proof]), false);
+assert.equal(verifyOwlProofs(facts.slice(0, -1), [proof]), false);
 
 const manifest = {
   manifestType: "t2k.ontology-pack",
@@ -256,6 +284,7 @@ try {
   const build = verifyReasoningBuild(installedManifestPath);
   assert.equal(build.version, installedManifest.version);
   assert.ok(Object.hasOwn(installedManifest.t2kReasoningBuild.files, "dist/reasoning.js"));
+  assert.ok(Object.hasOwn(installedManifest.t2kReasoningBuild.files, "dist/owl-proofs.js"));
   assert.ok(Object.hasOwn(installedManifest.t2kReasoningBuild.files, "dist/schema/t2k-ontology-pack.v1.schema.json"));
   const executablePath = path.join(path.dirname(installedManifestPath), "dist/reasoning.js");
   const executableBytes = await readFile(executablePath);

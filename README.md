@@ -47,7 +47,14 @@ network, private packs, and customer data are separate products.
   for opt-in lifecycle writes, four non-mutating integration tools, and no
   agent-accessible human-governance transitions.
 
-## Core 0.8 stable release
+## Core 0.9 stable release
+
+Core 0.9.0 adds `@t2kai/core/owl-proofs`. Generate SPARQL proof queries
+from OWL property chains and validate the returned paths against an
+independent copy of the asserted graph. See the
+[upgrade notes](docs/releases/0.9.0.md) for the supported scope.
+
+### Earlier releases
 
 Core 0.8.2 counts a repeated source event once across processing watermarks.
 It preserves required reviews and rejects conflicting evidence for the same
@@ -207,7 +214,7 @@ The canonical npm package is `@t2kai/core`. The namespace mirrors `t2k.ai`;
 the shorter `@t2k` namespace belongs to an unrelated npm user.
 
 ```bash
-npm install @t2kai/core@0.8.2
+npm install @t2kai/core@0.9.0
 npm install @t2kai/mcp@0.5.0
 ```
 
@@ -226,7 +233,7 @@ import { compileOntologyPackSet } from "@t2kai/core/compiler";
 import { PostgresReferenceLifecycle } from "@t2kai/core/postgres";
 ```
 
-`@t2kai/core@0.8.2` includes the governed source-mapping,
+`@t2kai/core@0.9.0` includes the governed source-mapping,
 canonical-reconciliation, entity-resolution, and purpose-access exports plus
 the persisted reconciliation review and lineage path documented in the core
 guide.
