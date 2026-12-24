@@ -10,6 +10,7 @@ import {
   ReferencePolicyError,
   ReferenceRewardError,
   SOURCE_AUTHENTICATION_STATES,
+  SOURCE_FIELD_DATATYPES, SOURCE_FIELD_VALIDATION_PROFILE,
   evaluatePurposeLimitedAccess,
   evaluateReferencePolicy,
   evaluateReferenceReplay,
@@ -409,6 +410,13 @@ const sourceFieldMappingSchema = z
       safeObjectKeySchema,
       z.union([z.null(), z.string(), z.number().finite(), z.boolean()]),
     ),
+    validation: z.object({
+      profile:z.literal(SOURCE_FIELD_VALIDATION_PROFILE),
+      enumMode:z.enum(["partial","closed"]),
+      sourceDatatype:z.enum(SOURCE_FIELD_DATATYPES).optional(),
+      targetDatatype:z.enum(SOURCE_FIELD_DATATYPES),
+      allowNull:z.boolean().optional(),
+    }).strict().optional(),
     authorityDomain: safeNonBlankObjectKeySchema,
     conflictPolicy: sourceConflictPolicySchema,
   })

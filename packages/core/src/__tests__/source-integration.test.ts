@@ -671,6 +671,39 @@ describe("source integration", () => {
         authorityDomain:"profile",conflictPolicy:"preserve_all"}]},envelope:envelope(payload)});
     expect(mapped.receipt.status).toBe("mapped");
   });
+  it("opts into versioned closed enums and strict datatypes without changing partial legacy behavior", () => {
+    const legacy = executeSourceMapping({mapping:sourceMapping,envelope:envelope({...sourcePayload,caseStatus:"UNRECOGNIZED"})});
+    expect(legacy.receipt.status).toBe("mapped");
+    expect(legacy.canonicalRecord.fields.find(f=>f.provenance.sourcePath==="$.caseStatus")?.value).toBe("UNRECOGNIZED");
+    const mapping:OntologyPackSourceMapping={...sourceMapping,fieldMappings:sourceMapping.fieldMappings!.map(field =>
+      field.sourcePath === "$.caseStatus" ? {...field,validation:{profile:"t2k.source-field-validation.v1",enumMode:"closed",
+        sourceDatatype:"string",targetDatatype:"string"}} :
+      field.sourcePath === "$.fullName" ? {...field,validation:{profile:"t2k.source-field-validation.v1",enumMode:"partial",targetDatatype:"string"}} : field)};
+    expect(canonicalSourceMappingHash(mapping)).not.toBe(canonicalSourceMappingHash(sourceMapping));
+    const known=executeSourceMapping({mapping,envelope:envelope()});
+    expect(known.receipt.status).toBe("mapped");
+    expect(known.canonicalRecord.fields.find(f=>f.provenance.sourcePath==="$.caseStatus")?.value).toBe("alleged");
+    for (const [payload,code,path] of [
+      [{...sourcePayload,caseStatus:"UNRECOGNIZED"},"source_field_unknown_enum_code","$.caseStatus"],
+      [{...sourcePayload,caseStatus:123},"source_field_datatype_mismatch","$.caseStatus"],
+      [{...sourcePayload,fullName:{display:"Ada"}},"target_field_datatype_mismatch","$.fullName"],
+    ] as const) {
+      const rejected=executeSourceMapping({mapping,envelope:envelope(payload)});
+      expect(rejected.receipt).toMatchObject({status:"quarantined",humanReviewRequired:true});
+      expect(rejected.receipt.issues).toContainEqual(expect.objectContaining({code,sourcePath:path,severity:"review"}));
+      expect(rejected.canonicalRecord.fields.some(f=>f.provenance.sourcePath===path)).toBe(false);
+    }
+    // A changed/stripped validation policy must not retain the reviewed hash.
+    expect(executeSourceMapping({mapping:sourceMapping,envelope:envelope(),expectedMappingHash:canonicalSourceMappingHash(mapping)}).receipt.status).toBe("rejected");
+    const malformed:OntologyPackSourceMapping={...mapping,fieldMappings:mapping.fieldMappings!.map(f=>f.sourcePath==="$.caseStatus"?
+      {...f,valueMap:{ALLEGED:42}}:f)};
+    expect(executeSourceMapping({mapping:malformed,envelope:envelope()}).receipt.issues).toContainEqual(expect.objectContaining({code:"invalid_source_field_validation",severity:"error"}));
+    const optionalNullable:OntologyPackSourceMapping={...sourceMapping,fieldMappings:sourceMapping.fieldMappings!.map(f=>f.sourcePath==="$.eligibilityDate"?
+      {...f,validation:{profile:"t2k.source-field-validation.v1",enumMode:"partial",targetDatatype:"timestamp",allowNull:true}}:f)};
+    const nullReceipt=executeSourceMapping({mapping:optionalNullable,envelope:envelope({...sourcePayload,eligibilityDate:null})});
+    expect(nullReceipt.receipt.status).toBe("mapped");
+    expect(nullReceipt.canonicalRecord.fields.find(f=>f.provenance.sourcePath==="$.eligibilityDate")?.value).toBeNull();
+  });
   it("rejects changed content that reuses an accepted idempotency key", () => {
     const first = executeSourceMapping({
       mapping: sourceMapping,

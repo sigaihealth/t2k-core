@@ -19,3 +19,5 @@ descriptive contract. Once `fieldMappings` is present, the conditional schema
 requires the complete executable profile; this prevents a partially specified
 mapping from being mistaken for an execution contract. Migration and
 compatibility details are in `docs/SOURCE_MAPPING_MIGRATION.md`.
+
+Executable field mappings may opt into the additive versioned `t2k.source-field-validation.v1` profile; omitted profiles retain legacy hashes and partial mapping behavior. See [source mapping migration](../docs/SOURCE_MAPPING_MIGRATION.md).

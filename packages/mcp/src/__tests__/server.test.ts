@@ -454,6 +454,16 @@ describe("T2K MCP semantic mode", () => {
         receipt: { status: "mapped", mappingId: input.mapping.id },
       });
 
+      const strictMapping = {...input.mapping,fieldMappings:input.mapping.fieldMappings.map(field=>
+        field.sourcePath === "$.fullName" ? {...field,valueMap:{"Known Name":"Known Name"},
+          validation:{profile:"t2k.source-field-validation.v1",enumMode:"closed",sourceDatatype:"string",targetDatatype:"string"}}:field)};
+      // Identify the display-name field using its actual fixture target; preserve
+      // the independent identity field and its requiredness.
+      const strictFields=strictMapping.fieldMappings.map(field=>field.targetProperty.endsWith(".display_name")?
+        {...field,valueMap:{"Known Name":"Known Name"},validation:{profile:"t2k.source-field-validation.v1",enumMode:"closed",sourceDatatype:"string",targetDatatype:"string"}}:field);
+      const strictResult=await client.callTool({name:"map_governed_source_record",arguments:{mapping:{...strictMapping,fieldMappings:strictFields},envelope:input.envelope}});
+      expect(strictResult.isError).not.toBe(true);
+      expect(structuredResult(strictResult)).toMatchObject({receipt:{status:"quarantined",humanReviewRequired:true,issues:expect.arrayContaining([expect.objectContaining({code:"source_field_unknown_enum_code"})])}});
       const normalizedAuthorityInput = governedSourceInput(
         "authority-normalized-001",
         "authority:manifest",

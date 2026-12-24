@@ -91,6 +91,8 @@ export type OntologyPackSourceNormalization =
   | "digits_only"
   | "iso_date";
 
+export type { SourceFieldValidationProfile, SourceFieldDatatype } from "./source-field-validation.js";
+
 export interface OntologyPackSourceFieldMapping {
   sourcePath: string;
   targetProperty: string;
@@ -99,6 +101,8 @@ export interface OntologyPackSourceFieldMapping {
   required: boolean;
   normalizations: OntologyPackSourceNormalization[];
   valueMap: JsonObject;
+  /** Optional versioned closed-code and target datatype validation. */
+  validation?: import("./source-field-validation.js").SourceFieldValidationProfile;
   authorityDomain: string;
   conflictPolicy: "preserve_all" | "prefer_authority" | "require_review";
 }
@@ -763,6 +767,7 @@ export function parseOntologyPackManifest(
                       ].includes(normalization)
                   ),
                   valueMap: readJsonObject(field.valueMap),
+                  ...(Object.hasOwn(field, "validation") ? { validation: readJsonObject(field.validation) as unknown as import("./source-field-validation.js").SourceFieldValidationProfile } : {}),
                   authorityDomain: readString(field.authorityDomain),
                   conflictPolicy: ([
                     "preserve_all",

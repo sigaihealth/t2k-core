@@ -80,6 +80,63 @@ legacy free-form `transform` into executable code. Express only allowlisted
 normalizations and keep novel transformations outside the pack behind a
 reviewed, versioned connector boundary.
 
+## Opt in to closed codes and target datatypes
+
+The optional field-level `validation` block is versioned independently as
+`t2k.source-field-validation.v1`. Omit it to retain the original partial
+`valueMap` semantics and hashes. Older runtimes that do not support this new
+schema field will reject the manifest; do not strip it and reuse a reviewed
+mapping hash.
+
+```json
+{
+  "sourcePath": "$.status",
+  "targetProperty": "status",
+  "required": true,
+  "normalizations": ["trim", "uppercase"],
+  "valueMap": {"ACTIVE": "active", "CLOSED": "closed"},
+  "authorityDomain": "status",
+  "conflictPolicy": "require_review",
+  "validation": {
+    "profile": "t2k.source-field-validation.v1",
+    "enumMode": "closed",
+    "sourceDatatype": "string",
+    "targetDatatype": "string"
+  }
+}
+```
+
+- With `enumMode: "closed"`, declare a primitive source datatype (string,
+  number, integer, or boolean) and a nonempty code map. Raw source type is
+  checked before normalization, then the normalized code must have an own
+  entry in the map. Unknown codes are quarantined for review, not passed
+  through. Use identity map entries if an admitted code needs no translation.
+- `enumMode: "partial"` keeps the existing partial map behavior but validates
+  its result; `sourceDatatype` may be omitted. Target datatype is mandatory
+  whenever the profile is present. Supported types are string, number,
+  integer, boolean, string_list, date, timestamp, object, array, and json.
+  The compiler checks an exact unambiguous property `valueType`; custom
+  datatypes require a reviewed mapping extension. A direct executor without
+  the compiled ontology can enforce the declared type, not independently
+  attest the actual target property schema.
+- Numbers must be finite (unsafe integers rejected); integer requires a safe
+  JSON integer; string_list contains strings; date uses a genuine YYYY-MM-DD
+  calendar date; timestamp requires an explicit offset or Z with supported
+  precision. No type coercion is inferred. `iso_date` emits a timestamp, not
+  the date-only lexical format.
+- Explicit null can be retained only for an optional field with
+  `allowNull: true`; null never establishes a canonical known value. A
+  required field cannot opt into nullable. Absent optional fields stay omitted.
+  Static impossible map output types or malformed profiles reject the mapping.
+- A runtime code/type mismatch yields a reason, source path and target
+  property in a review-required receipt, omits the unvalidated canonical
+  field, retains source and mapping hashes, and requires independent review.
+  If identity is thereby missing, existing fail-closed identity checks reject
+  the record. No source value is echoed in the diagnostic.
+
+Bump the mapping and ontology versions before acceptance. Treat the exact
+profile and map as reviewed evidence, not a caller-supplied coercion shortcut.
+
 ## Release and rollback
 
 Compile the migrated pack, run it against synthetic and held-out source
