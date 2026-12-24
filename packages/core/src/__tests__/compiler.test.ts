@@ -231,6 +231,19 @@ describe("pack compiler", () => {
     expect(incompatible.status).not.toBe("valid");
     expect(incompatible.diagnostics).toContainEqual(expect.objectContaining({code:"incompatible_dependency_constraints"}));
   });
+  it("resolves a valid 60-pack DAG with 285 links without treating edge count as call depth", () => {
+    const ids=Array.from({length:60},(_,i)=>`pack-${String(i).padStart(2,"0")}`);
+    const packs=ids.map((ontologyId,i)=>manifest({ontologyId,extends:
+      ids.slice(Math.max(0,i-5),i).map(id=>({ontologyId:id,version:"1.0.0",required:true}))}));
+    expect(packs.reduce((n,p)=>n+p.extends.length,0)).toBe(285);
+    const input={manifests:packs,roots:[{ontologyId:ids[59]!,version:"1.0.0"}]};
+    const result=compileOntologyPackSet(input);
+    expect(result.status,result.diagnostics.map(d=>d.message).join("\n")).toBe("valid");
+    expect(result.packs.map(p=>p.ontologyId)).toEqual(ids);
+    expect(compileOntologyPackSet({...input,manifests:[...packs].reverse()}).resolutionHash).toBe(result.resolutionHash);
+    const cycle={...packs[0]!,extends:[{ontologyId:ids[59]!,version:"1.0.0",required:true}]};
+    expect(compileOntologyPackSet({...input,manifests:[cycle,...packs.slice(1)]}).status).toBe("invalid");
+  });
   it("canonicalizes equivalent manifest and root ordering", () => {
     const alpha = manifest({ ontologyId: "alpha" });
     const beta = manifest({ ontologyId: "beta" });
