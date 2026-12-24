@@ -4,6 +4,17 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
+## [0.9.0] - 2026-12-23
+
+### Added
+
+- Generate scoped SPARQL queries for two-property OWL chains, including
+  inverse paths. Each proof identifies the intermediate node and the
+  predicates of its supporting assertions.
+- Verify proofs against a separate copy of the asserted RDF graph through
+  the optional `@t2kai/core/owl-proofs` module. The public manifest schema
+  is unchanged. See the [upgrade notes](docs/releases/0.9.0.md).
+
 ## [0.8.2] - 2026-12-23
 
 ### Fixed
