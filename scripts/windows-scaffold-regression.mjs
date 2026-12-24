@@ -15,7 +15,6 @@ assert.ok(windows || process.argv.slice(2).join(" ") === "--portable-preflight",
   "Real Windows acceptance requires a Windows runner; portable preflight is not acceptance.");
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const candidateRoot = path.join(repoRoot, "packages/create-t2k");
 const versions = Object.freeze({ create: "0.7.0", core: "0.11.0" });
 const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "t2k-win-"));
 const marker = "windows-injection-marker";
@@ -31,6 +30,11 @@ function npmInstall(cwd, env) {
   return windows
     ? run("cmd.exe", ["/d", "/s", "/c", "npm.cmd install"], cwd, env)
     : run("npm", ["install"], cwd, env);
+}
+function npmPackCore(env) {
+  return windows
+    ? run("cmd.exe", ["/d", "/s", "/c", "npm.cmd pack --workspace @t2kai/core"], repoRoot, env)
+    : run("npm", ["pack", "--workspace", "@t2kai/core"], repoRoot, env);
 }
 function npmStart(cwd, env) {
   return windows
@@ -92,7 +96,25 @@ try {
       publishedRoot, env).trim(), versions.create);
   }
 
-  for (const [label, packageRoot] of [["candidate", candidateRoot], ["published", releasedRoot]]) {
+  // The candidate pins a Core version that npm only gets after the release pull
+  // request, so its projects install the Core packed from this checkout.
+  const candidateCore = (await readJson(path.join(repoRoot, "packages/core/package.json"))).version;
+  npmPackCore({ ...env, npm_config_ignore_scripts: "false", npm_config_pack_destination: scratch });
+  const packedCore = `file:../../t2kai-core-${candidateCore}.tgz`;
+  const candidateRoot = path.join(scratch, "candidate");
+  await fs.cp(path.join(repoRoot, "packages/create-t2k"), candidateRoot, { recursive: true });
+  for (const template of ["template", "template-integration-hub"]) {
+    const file = path.join(candidateRoot, template, "package.json.template");
+    const manifest = await readJson(file);
+    assert.equal(manifest.dependencies["@t2kai/core"], candidateCore);
+    manifest.dependencies["@t2kai/core"] = packedCore;
+    await fs.writeFile(file, JSON.stringify(manifest, null, 2));
+  }
+
+  for (const [label, packageRoot, coreVersion, coreSource] of [
+    ["candidate", candidateRoot, candidateCore, packedCore],
+    ["published", releasedRoot, versions.core, versions.core],
+  ]) {
     const bin = path.join(packageRoot, "bin/create-t2k.mjs");
     const expected = (await readJson(path.join(packageRoot, "package.json"))).version;
     assert.equal(run(process.execPath, [bin, "--version"], scratch, env).trim(), expected);
@@ -117,18 +139,19 @@ try {
       assert.match(created, /Installing dependencies/);
       const manifest = await readJson(path.join(target, "package.json"));
       assert.equal(manifest.name, profile);
-      assert.equal(manifest.dependencies["@t2kai/core"], versions.core);
+      assert.equal(manifest.dependencies["@t2kai/core"], coreSource);
       const installed = await readJson(path.join(target, "node_modules/@t2kai/core/package.json"));
-      assert.equal(installed.version, versions.core);
-      assertRegistryLock(await readJson(path.join(target, "package-lock.json")),
-        "@t2kai/core", versions.core);
+      assert.equal(installed.version, coreVersion);
+      const lock = await readJson(path.join(target, "package-lock.json"));
+      if (label === "published") assertRegistryLock(lock, "@t2kai/core", coreVersion);
+      else assert.equal(lock.packages["node_modules/@t2kai/core"].resolved, packedCore);
 
       const result = JSON.parse(npmStart(target, env));
       if (profile === "decision-loop") {
         assert.equal(result.replay.status, "passed");
         assert.equal(result.authorization.status, "not_authorized");
       } else {
-        assert.equal(result.coreRuntime.packageVersion, versions.core);
+        assert.equal(result.coreRuntime.packageVersion, coreVersion);
         assert.equal(result.humanReview.status, "pending_human_review");
         assert.equal(result.boundaries.acceptedTruthCreated, false);
       }
