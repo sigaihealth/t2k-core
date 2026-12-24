@@ -444,6 +444,18 @@ export interface ReferenceFrozenArtifactVerification {
   contextCount: number;
   invalidPolicyVersionIds: string[];
   invalidContextIds: string[];
+  authorizationCount: number;
+  observationCount: number;
+  invalidAuthorizationIds: string[];
+  invalidObservationIds: string[];
+  /** Older receipts bind action/identity but not every recorded field. */
+  legacyUnboundAuthorizationIds: string[];
+  legacyUnboundObservationIds: string[];
+  orphanAuthorizationEventIds: string[];
+  orphanObservationEventIds: string[];
+  eventChainValid: boolean;
+  /** False for legacy partial receipts even when no mismatch is detected. */
+  fullyBound: boolean;
 }
 
 export class ReferenceLifecycleError extends Error {
@@ -884,6 +896,77 @@ interface ReplayEvidence {
   observations: RewardObservationBinding[];
 }
 
+type RecordAuditReceipt = { actorType: string; actorId: string; payload: JsonObject };
+type AuthorizationAuditRow = QueryResultRow & { audit_receipts: RecordAuditReceipt[]; recommendation_action: string };
+type ObservationAuditRow = QueryResultRow & { audit_receipts: RecordAuditReceipt[] };
+type RecordBindingStatus = "verified" | "legacy_unbound" | "invalid";
+function authorizationBinding(record: ReferenceAuthorizationRecord) {
+  return semanticHash({ bindingVersion: "t2k.authorization-content.v1", id: record.id,
+    recommendationId: record.recommendationId, selectedAction: record.selectedAction,
+    rationale: record.rationale, conditions: record.conditions, authorizedByActorId: record.authorizedByActorId });
+}
+function observationBinding(record: ReferenceObservationRecord) {
+  return semanticHash({ bindingVersion: "t2k.observation-content.v1", id: record.id,
+    decisionEpisodeId: record.decisionEpisodeId, measureRef: record.measureRef, observedValue: record.observedValue,
+    baselineValue: record.baselineValue, unit: record.unit, observationWindow: record.observationWindow,
+    sourceRefs: record.sourceRefs, provenance: record.provenance, attributionConfidence: record.attributionConfidence,
+    recordedByActorType: record.recordedByActorType, recordedByActorId: record.recordedByActorId, observedAt: record.observedAt });
+}
+function authorizationBindingStatus(row: AuthorizationAuditRow): RecordBindingStatus {
+  try {
+    const a = camelizeRow<ReferenceAuthorizationRecord>(row), receipts = row.audit_receipts;
+    const event = receipts[0];
+    if (receipts.length !== 1 || !event || event.actorType !== "human" || event.actorId !== a.authorizedByActorId ||
+        event.payload.recommendationId !== a.recommendationId || event.payload.selectedAction !== a.selectedAction ||
+        row.recommendation_action !== a.selectedAction) return "invalid";
+    if (!Object.hasOwn(event.payload, "authorizationHash")) return "legacy_unbound";
+    return event.payload.authorizationHash === authorizationBinding(a) ? "verified" : "invalid";
+  } catch { return "invalid"; }
+}
+function observationBindingStatus(row: ObservationAuditRow): RecordBindingStatus {
+  try {
+    const o = camelizeRow<ReferenceObservationRecord>(row), receipts = row.audit_receipts;
+    const event = receipts[0];
+    if (receipts.length !== 1 || !event || event.actorType !== o.recordedByActorType || event.actorId !== o.recordedByActorId ||
+        event.payload.episodeId !== o.decisionEpisodeId || event.payload.measureRef !== o.measureRef ||
+        event.payload.observationWindow !== o.observationWindow) return "invalid";
+    if (!Object.hasOwn(event.payload, "observationHash")) return "legacy_unbound";
+    return event.payload.observationHash === observationBinding(o) ? "verified" : "invalid";
+  } catch { return "invalid"; }
+}
+const AUTHORIZATION_AUDIT_SQL = `SELECT a.*,r.proposed_action AS recommendation_action,
+  (SELECT COALESCE(jsonb_agg(jsonb_build_object('actorType',e.actor_type,'actorId',e.actor_id,'payload',e.payload) ORDER BY e.sequence),'[]'::jsonb)
+   FROM t2k_reference.lifecycle_events e WHERE e.object_type='authorized_decision' AND e.object_id=a.id AND e.event_type='decision_authorized') AS audit_receipts
+  FROM t2k_reference.authorized_decisions a JOIN t2k_reference.recommendations r ON r.id=a.recommendation_id`;
+const OBSERVATION_AUDIT_SQL = `SELECT o.*,
+  (SELECT COALESCE(jsonb_agg(jsonb_build_object('actorType',e.actor_type,'actorId',e.actor_id,'payload',e.payload) ORDER BY e.sequence),'[]'::jsonb)
+   FROM t2k_reference.lifecycle_events e WHERE e.object_type='episode_observation' AND e.object_id=o.id AND e.event_type='episode_observation_recorded') AS audit_receipts
+  FROM t2k_reference.episode_observations o`;
+async function requireAuthorizationBinding(client: PoolClient, authorizationId: string) {
+  const result = await client.query<AuthorizationAuditRow>(AUTHORIZATION_AUDIT_SQL + " WHERE a.id=$1",[authorizationId]);
+  if (result.rows.length !== 1 || authorizationBindingStatus(result.rows[0]!) === "invalid") {
+    throw new ReferenceLifecycleConflictError("Authorized action no longer matches its recorded human authorization.");
+  }
+}
+async function requireEpisodeRecordBindings(client: PoolClient, ids: string[]) {
+  const authorizations = await client.query<AuthorizationAuditRow>(AUTHORIZATION_AUDIT_SQL +
+    " WHERE a.id IN (SELECT authorized_decision_id FROM t2k_reference.decision_episodes WHERE id=ANY($1::uuid[]))",[ids]);
+  if (authorizations.rows.length !== ids.length || authorizations.rows.some(row => authorizationBindingStatus(row) === "invalid")) {
+    throw new ReferenceLifecycleConflictError("Episode authorized action no longer matches its recorded human authorization.");
+  }
+  const observations = await client.query<ObservationAuditRow>(OBSERVATION_AUDIT_SQL + " WHERE o.decision_episode_id=ANY($1::uuid[]) ORDER BY o.id",[ids]);
+  if (observations.rows.some(row => observationBindingStatus(row) === "invalid")) {
+    throw new ReferenceLifecycleConflictError("Episode observation content no longer matches its recorded evidence.");
+  }
+  const byEpisode = new Map<string,ReferenceObservationRecord[]>();
+  for (const {audit_receipts:_receipt,...row} of observations.rows) {
+    const record = camelizeRow<ReferenceObservationRecord>(row);
+    const list = byEpisode.get(record.decisionEpisodeId) ?? [];
+    list.push(record); byEpisode.set(record.decisionEpisodeId,list);
+  }
+  return byEpisode;
+}
+
 async function replayEvidence(
   client: PoolClient,
   source: ReplayContract,
@@ -948,6 +1031,16 @@ async function replayEvidence(
     throw new ReferenceLifecycleValidationError(
       `Every ${cohort} episode must be closed, rewarded, and belong to the source policy family with matching reward contract, units, learning mode and logged probability evidence.`
     );
+  }
+  const records = await requireEpisodeRecordBindings(client, episodeIds);
+  // A legacy observation event did not bind its value or provenance. At least
+  // recompute the stored effective reward from the current observations; do
+  // not mistake a matching score for complete historical content integrity.
+  for (const row of result.rows) {
+    const recomputed = evaluateReferenceReward({rewardSpec:source.reward_spec,observations:records.get(row.id) ?? []});
+    if (recomputed.lifecycleStatus !== row.lifecycle_status || recomputed.evaluationReward !== row.evaluation_reward) {
+      throw new ReferenceLifecycleConflictError("Episode observation values no longer reproduce the recorded reward assessment.");
+    }
   }
   const byId = new Map(result.rows.map((row) => [row.id, row]));
   return episodeIds.map((id) => byId.get(id)!);
@@ -2498,6 +2591,7 @@ export class PostgresReferenceLifecycle {
           payload: {
             recommendationId: recommendation.id,
             selectedAction: recommendation.proposed_action,
+            authorizationHash: authorizationBinding(camelizeRow<ReferenceAuthorizationRecord>(result.rows[0]!)),
           },
         });
         return camelizeRow<ReferenceAuthorizationRecord>(result.rows[0]!);
@@ -2547,6 +2641,7 @@ export class PostgresReferenceLifecycle {
         ],
         "The Decision Context and authorization binding was not found."
       );
+      await requireAuthorizationBinding(client, binding.authorization_id);
       const frozen = await requireFrozenContext(client, binding.context_id);
       if (frozen.policy.lifecycleStatus === "rolled_back") {
         throw new ReferenceLifecycleConflictError("A rolled-back policy cannot open new episodes.");
@@ -2668,9 +2763,10 @@ export class PostgresReferenceLifecycle {
         lifecycle_status: string;
         external_effect: boolean;
         selected_action: string;
+        authorized_decision_id: string;
       }>(
         client,
-        `SELECT episodes.id, episodes.lifecycle_status, episodes.external_effect,
+        `SELECT episodes.id, episodes.lifecycle_status, episodes.external_effect, episodes.authorized_decision_id,
                 authorizations.selected_action
          FROM t2k_reference.decision_episodes AS episodes
          INNER JOIN t2k_reference.authorized_decisions AS authorizations
@@ -2680,6 +2776,7 @@ export class PostgresReferenceLifecycle {
         [episodeKey],
         "Decision Episode not found."
       );
+      await requireAuthorizationBinding(client, episode.authorized_decision_id);
       const existingResult = await client.query<{
         id: string;
         decision_episode_id: string;
@@ -2932,6 +3029,7 @@ export class PostgresReferenceLifecycle {
         [episodeKey],
         "Decision Episode not found."
       );
+      await requireEpisodeRecordBindings(client,[episode.id]);
       const dimension = episode.learning_contract.rewardSpec.find(
         (item) =>
           item.measureRef === measureRef &&
@@ -3010,6 +3108,7 @@ export class PostgresReferenceLifecycle {
             databaseTimestampIso(existing.observed_at),
         };
         if (semanticHash(existingBody) === semanticHash(expectedBody)) {
+          await requireEpisodeRecordBindings(client,[episode.id]);
           return camelizeRow<ReferenceObservationRecord>(existing);
         }
       }
@@ -3048,7 +3147,8 @@ export class PostgresReferenceLifecycle {
         objectType: "episode_observation",
         objectId: id,
         actor,
-        payload: { episodeId: episode.id, measureRef, observationWindow },
+        payload: { episodeId: episode.id, measureRef, observationWindow,
+          observationHash: observationBinding(camelizeRow<ReferenceObservationRecord>(result.rows[0]!)) },
       });
       return camelizeRow<ReferenceObservationRecord>(result.rows[0]!);
     });
@@ -3079,6 +3179,7 @@ export class PostgresReferenceLifecycle {
           "Reward can only be assessed for an open episode."
         );
       }
+      await requireEpisodeRecordBindings(client, [episode.id]);
       const observationResult = await client.query(
         `SELECT * FROM t2k_reference.episode_observations
          WHERE decision_episode_id = $1
@@ -3249,6 +3350,12 @@ export class PostgresReferenceLifecycle {
         throw new ReferenceLifecycleConflictError(
           "Episode closure requires complete reward evidence or a terminal guardrail violation."
         );
+      }
+      const records = await requireEpisodeRecordBindings(client,[episode.id]);
+      const recomputed = evaluateReferenceReward({rewardSpec:episode.learning_contract.rewardSpec,observations:records.get(episode.id) ?? []});
+      if (recomputed.lifecycleStatus !== assessment.lifecycle_status || recomputed.scalarReward !== assessment.scalar_reward ||
+          recomputed.evaluationReward !== assessment.evaluation_reward) {
+        throw new ReferenceLifecycleConflictError("Episode observation values no longer reproduce the recorded reward assessment.");
       }
       requireDifferentActor(
         actor.actorId,
@@ -5208,8 +5315,24 @@ export class PostgresReferenceLifecycle {
         const policy = policies.get(context.policyVersionId);
         return !policy || invalidPolicies.has(policy.id) || !contextBindingValid(context, policy);
       }).map(context => context.id).sort(compareCanonicalStrings);
-      return { valid: invalidPolicyVersionIds.length === 0 && invalidContextIds.length === 0,
-        policyVersionCount: policies.size, contextCount: contexts.rows.length, invalidPolicyVersionIds, invalidContextIds };
+      const authorizations = await client.query<AuthorizationAuditRow>(AUTHORIZATION_AUDIT_SQL);
+      const observations = await client.query<ObservationAuditRow>(OBSERVATION_AUDIT_SQL);
+      const sorted = (ids: string[]) => ids.sort(compareCanonicalStrings);
+      const invalidAuthorizationIds = sorted(authorizations.rows.filter(row => authorizationBindingStatus(row) === "invalid").map(row => row.id as string));
+      const invalidObservationIds = sorted(observations.rows.filter(row => observationBindingStatus(row) === "invalid").map(row => row.id as string));
+      const legacyUnboundAuthorizationIds = sorted(authorizations.rows.filter(row => authorizationBindingStatus(row) === "legacy_unbound").map(row => row.id as string));
+      const legacyUnboundObservationIds = sorted(observations.rows.filter(row => observationBindingStatus(row) === "legacy_unbound").map(row => row.id as string));
+      const history = await client.query(`SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+        FROM t2k_reference.lifecycle_events ORDER BY sequence ASC`);
+      const eventChainValid = verifyLifecycleEventRows(history.rows).valid;
+      const authorizationIds = new Set(authorizations.rows.map(row=>row.id)), observationIds = new Set(observations.rows.map(row=>row.id));
+      const orphanAuthorizationEventIds = sorted(history.rows.filter(row=>row.object_type==="authorized_decision" && row.event_type==="decision_authorized" && !authorizationIds.has(row.object_id)).map(row=>row.id as string));
+      const orphanObservationEventIds = sorted(history.rows.filter(row=>row.object_type==="episode_observation" && row.event_type==="episode_observation_recorded" && !observationIds.has(row.object_id)).map(row=>row.id as string));
+      const valid = eventChainValid && [invalidPolicyVersionIds,invalidContextIds,invalidAuthorizationIds,invalidObservationIds,orphanAuthorizationEventIds,orphanObservationEventIds].every(ids=>ids.length===0);
+      return { valid, policyVersionCount: policies.size, contextCount: contexts.rows.length, invalidPolicyVersionIds, invalidContextIds,
+        authorizationCount:authorizations.rows.length,observationCount:observations.rows.length,invalidAuthorizationIds,invalidObservationIds,
+        legacyUnboundAuthorizationIds,legacyUnboundObservationIds,orphanAuthorizationEventIds,orphanObservationEventIds,eventChainValid,
+        fullyBound:valid&&legacyUnboundAuthorizationIds.length===0&&legacyUnboundObservationIds.length===0 };
     });
   }
 

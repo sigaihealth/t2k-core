@@ -69,6 +69,15 @@ integration("Actual public 0.10 → protected candidate restorative rollback",()
       await next.migrate();
       const attempted=await next.createCandidate({candidateKey:"weak-new",policyKey,sourcePolicyVersionId:b.id,proposedPolicyVersion:"1.1.1",
         proposedSpecification:spec("a"),trainingEpisodeIds:training,rationale:"Check modern weak floor."},proposer);
+      const integrity=await next.verifyFrozenArtifacts();
+      expect(integrity.valid).toBe(true);
+      expect(integrity.fullyBound).toBe(false);
+      expect(integrity.legacyUnboundObservationIds.length).toBeGreaterThan(0);
+      const changed=(await pool.query("SELECT id,observed_value FROM t2k_reference.episode_observations WHERE decision_episode_id=$1",[legacy[0]])).rows[0]!;
+      await pool.query("UPDATE t2k_reference.episode_observations SET observed_value='0.1'::jsonb WHERE id=$1",[changed.id]);
+      try {
+        await expect(next.evaluateCandidate(attempted.id,{evaluationKey:"tampered-legacy",holdoutEpisodeIds:legacy},evaluator)).rejects.toThrow(/no longer reproduce/);
+      } finally { await pool.query("UPDATE t2k_reference.episode_observations SET observed_value=$2::jsonb WHERE id=$1",[changed.id,JSON.stringify(changed.observed_value)]); }
       const weak=await next.evaluateCandidate(attempted.id,{evaluationKey:"weak-new",holdoutEpisodeIds:legacy},evaluator);
       expect(weak.metrics.statisticallyWeak).toBe(true);
       expect(weak.lifecycleStatus).not.toBe("passed");
