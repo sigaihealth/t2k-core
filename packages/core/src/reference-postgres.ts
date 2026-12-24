@@ -1581,7 +1581,8 @@ export class PostgresReferenceLifecycle {
     client: PoolClient,
     candidateId: string,
     operation: string,
-    promotedVersionId?: string
+    promotedVersionId?: string,
+    historicalRollback?: { events: ReferenceLifecycleEventRecord[]; deployedBeforeSequence: number }
   ) {
     const candidate = await one<CandidateReplayContract & { matches_version: boolean }>(
       client,
@@ -1593,6 +1594,7 @@ export class PostgresReferenceLifecycle {
                 WHERE promoted.id = $2
                   AND promoted.policy_id = candidates.policy_id
                   AND promoted.parent_version_id = versions.id
+                  AND promoted.policy_version = candidates.proposed_policy_version
                   AND promoted.learning_mode = versions.learning_mode
                   AND promoted.reward_spec = candidates.proposed_reward_spec
                   AND promoted.specification = candidates.proposed_specification
@@ -1651,6 +1653,7 @@ export class PostgresReferenceLifecycle {
     );
     const byId = new Map(allHoldouts.map((row) => [row.id, row]));
     let passingCurrentReplay = false;
+    let passingHistoricalWeakReplay = false;
     for (const evaluation of bound) {
       const holdout = evaluation.holdout_episode_ids.map((id) => byId.get(id)!);
       const { evidenceHash, ...metrics } = evaluation.metrics;
@@ -1685,14 +1688,115 @@ export class PostgresReferenceLifecycle {
         if (replay.status === "passed" && replay.statisticallyWeak === false && semanticHash(expected) === semanticHash(metrics)) {
           passingCurrentReplay = true;
         }
+        // Narrow restorative exception for an actual formerly deployed
+        // pre-floor receipt, not a way to approve a new candidate. Its old
+        // evaluation must be independently recorded before that deployment,
+        // exact evidence and all numeric metrics must still match, both
+        // changed actions must have support, and the ONLY current downgrade
+        // must be the new under-20 sample floor.
+        if (historicalRollback && !Object.hasOwn(metrics, "changedActionSupport") &&
+            metrics.statisticallyWeak === true && replay.statisticallyWeak && replay.status === "needs_review" &&
+            replay.sampleSize === holdout.length && replay.sampleSize < 20 &&
+            replay.changedActionSupport.length > 0 && replay.changedActionSupport.every(slice => slice.sufficient)) {
+          const legacy = { ...legacyMetrics, status: "passed", warnings: legacyMetrics.warnings.map(warning =>
+            warning === "Fewer than 20 held-out episodes: treat this estimate as directional evidence, not statistical generalization; this sample cannot authorize promotion."
+              ? "Fewer than 20 held-out episodes: treat this estimate as directional evidence, not statistical generalization."
+              : warning) };
+          const receipts = historicalRollback.events.filter(event => event.objectType === "policy_evaluation" &&
+            event.objectId === evaluation.id && event.eventType === "policy_replay_computed");
+          const receipt = receipts[0];
+          if (receipts.length === 1 && receipt && Number(receipt.sequence) < historicalRollback.deployedBeforeSequence &&
+              receipt.actorType === "human" && receipt.actorId === evaluation.evaluated_by_actor_id &&
+              receipt.payload.candidateId === candidate.id && receipt.payload.status === "passed" &&
+              receipt.payload.evidenceHash === evidenceHash && receipt.payload.sampleSize === replay.sampleSize &&
+              semanticHash(legacy) === semanticHash(metrics)) {
+            passingHistoricalWeakReplay = true;
+          }
+        }
       }
     }
-    if (!passingCurrentReplay) {
+    if (!passingCurrentReplay && !passingHistoricalWeakReplay) {
       throw new ReferenceLifecycleConflictError(
         `${operation} requires a passing evaluation verified against the current replay evaluator and changed-action support; re-evaluate before promotion or deployment.`
       );
     }
-    return evaluations.rows;
+    return { evaluations: evaluations.rows, evidenceMode: passingCurrentReplay ? "current_replay_verified" as const : "legacy_weak_restoration_only" as const };
+  }
+
+  private async requireRestorativeRollbackEvidence(
+    client: PoolClient,
+    promotionId: string,
+    currentVersionId: string,
+    targetVersionId: string,
+    currentPromoterId: string
+  ) {
+    const current = await requireFrozenPolicy(client, currentVersionId);
+    const target = await requireFrozenPolicy(client, targetVersionId);
+    if (current.parentVersionId !== target.id || current.policyId !== target.policyId ||
+        current.lifecycleStatus !== "deployed" || target.lifecycleStatus !== "accepted" ||
+        !target.deployedAt || !target.reviewedAt || !target.reviewedByActorId) {
+      throw new ReferenceLifecycleConflictError("Rollback requires the exact previously deployed, reviewed parent version.");
+    }
+    // History is required for restoration, including the current promotion's
+    // exact from/to pointer: a database edit of previous_active_version_id is
+    // not authority. The unkeyed ledger is not proof against a DB owner who
+    // can rewrite every row and hash; an independent anchor remains necessary.
+    const history = await client.query(`SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+      FROM t2k_reference.lifecycle_events ORDER BY sequence ASC`);
+    if (!verifyLifecycleEventRows(history.rows).valid) throw new ReferenceLifecycleConflictError("Rollback requires a valid lifecycle event chain.");
+    const events = history.rows.map(row => camelizeRow<ReferenceLifecycleEventRecord>(row));
+    const promotionReceipt = (id: string, from: string, to: FrozenPolicyRow, promotedBy: string) => {
+      const approval = events.filter(e => e.objectType === "policy_promotion" && e.objectId === id &&
+        ["candidate_promoted","candidate_promoted_and_deployed"].includes(e.eventType));
+      const e = approval[0];
+      if (approval.length !== 1 || !e || e.actorType !== "human" || e.actorId !== promotedBy ||
+          to.reviewedByActorId !== promotedBy || e.payload.fromPolicyVersionId !== from ||
+          e.payload.toPolicyVersionId !== to.id || e.payload.contentHash !== to.contentHash) {
+        throw new ReferenceLifecycleConflictError("Rollback requires exact historical promotion approval evidence.");
+      }
+      const staged = events.filter(item => item.objectType === "policy_promotion" && item.objectId === id && item.eventType === "staged_promotion_deployed");
+      if (e.eventType === "candidate_promoted" && (staged.length !== 1 || staged[0]!.actorType !== "human" ||
+          staged[0]!.payload.fromPolicyVersionId !== from || staged[0]!.payload.toPolicyVersionId !== to.id ||
+          Number(staged[0]!.sequence) <= Number(e.sequence)) ||
+          e.eventType === "candidate_promoted_and_deployed" && staged.length !== 0) {
+        throw new ReferenceLifecycleConflictError("Rollback requires historical deployment evidence.");
+      }
+      return { approval: e, deployment: e.eventType === "candidate_promoted" ? staged[0]! : e };
+    };
+    const currentReceipt = promotionReceipt(promotionId, target.id, current, currentPromoterId);
+    const promotion = await client.query<{
+      id: string; lifecycle_status: string; learning_candidate_id: string; previous_active_version_id: string;
+      promoted_by_actor_id: string; deployed_at: Date | string | null;
+    }>(`SELECT id,lifecycle_status,learning_candidate_id,previous_active_version_id,promoted_by_actor_id,deployed_at
+      FROM t2k_reference.policy_promotions WHERE promoted_policy_version_id=$1`, [target.id]);
+    if (promotion.rows.length > 1) throw new ReferenceLifecycleConflictError("Rollback requires one historical promotion receipt.");
+    const prior = promotion.rows[0];
+    if (prior) {
+      if (prior.lifecycle_status !== "deployed" || !prior.deployed_at || prior.previous_active_version_id !== target.parentVersionId) {
+        throw new ReferenceLifecycleConflictError("Rollback cannot reactivate a staged or mismatched historical candidate.");
+      }
+      const receipt = promotionReceipt(prior.id, prior.previous_active_version_id, target, prior.promoted_by_actor_id);
+      if (receipt.approval.payload.candidateId !== prior.learning_candidate_id ||
+          Number(receipt.deployment.sequence) >= Number(currentReceipt.approval.sequence)) {
+        throw new ReferenceLifecycleConflictError("Rollback historical candidate deployment chronology is invalid.");
+      }
+      const { evidenceMode } = await this.requireBoundCandidateEvidence(
+        client, prior.learning_candidate_id, "Rollback to a promoted candidate", target.id,
+        { events, deployedBeforeSequence: Number(receipt.approval.sequence) }
+      );
+      return evidenceMode;
+    }
+    const historical = events.filter(e => e.objectType === "reasoning_policy_version" && e.objectId === target.id);
+    const proposed = historical.filter(e => e.eventType === "policy_version_proposed" && e.payload.contentHash === target.contentHash &&
+      e.payload.policyId === target.policyId && e.payload.policyVersion === target.policyVersion);
+    const accepted = historical.filter(e => e.eventType === "policy_version_accepted" && e.actorType === "human" && e.actorId === target.reviewedByActorId);
+    const deployed = historical.filter(e => e.eventType === "policy_version_deployed" && e.actorType === "human" &&
+      Number(e.sequence) < Number(currentReceipt.approval.sequence));
+    if (proposed.length !== 1 || accepted.length !== 1 || deployed.length !== 1 ||
+        Number(proposed[0]!.sequence) >= Number(accepted[0]!.sequence) || Number(accepted[0]!.sequence) >= Number(deployed[0]!.sequence)) {
+      throw new ReferenceLifecycleConflictError("Rollback requires historical direct policy approval and deployment evidence.");
+    }
+    return "historically_approved_direct_version" as const;
   }
 
   private async requireReactivationEvidence(
@@ -3438,7 +3542,7 @@ export class PostgresReferenceLifecycle {
         candidate.proposed_by_actor_id,
         "The candidate proposer cannot promote the same candidate."
       );
-      const evaluations = await this.requireBoundCandidateEvidence(
+      const { evaluations } = await this.requireBoundCandidateEvidence(
         client,
         candidate.id,
         "Candidate promotion"
@@ -3717,10 +3821,8 @@ export class PostgresReferenceLifecycle {
         promotion.promoted_by_actor_id,
         "The promotion reviewer cannot roll back their own promotion."
       );
-      await this.requireReactivationEvidence(
-        client,
-        promotion.previous_active_version_id,
-        "Rollback to a promoted candidate"
+      const restorationEvidence = await this.requireRestorativeRollbackEvidence(
+        client, promotion.id, promotion.promoted_policy_version_id, promotion.previous_active_version_id, promotion.promoted_by_actor_id
       );
       await client.query(
         `UPDATE t2k_reference.reasoning_policy_versions
@@ -3756,6 +3858,7 @@ export class PostgresReferenceLifecycle {
         payload: {
           restoredPolicyVersionId: promotion.previous_active_version_id,
           rolledBackPolicyVersionId: promotion.promoted_policy_version_id,
+          restorationEvidence,
           rationale,
         },
       });
