@@ -1165,33 +1165,79 @@ export function compileOntologyPackSet(
       satisfiesOntologyVersionRange(candidate.ontologyVersion, requirement.version) &&
       (mode !== "deployment" || candidate.status === "accepted"));
   type NeededPack = OntologyPackRequirement & { required: boolean; ancestors: string[] };
+  // A dependency edge is not recursion depth. Use an explicit DFS worklist
+  // and an undo log so a valid wide DAG does not fail at edge 257. Preserve
+  // the existing deterministic preference for highest compatible versions
+  // and optional dependencies, and keep a finite search-work budget.
+  type Pending = { needed: NeededPack; next: Pending | null };
+  type Choice = { needed: NeededPack; rest: Pending | null; candidates: OntologyPackManifest[]; nextIndex: number; undoMark: number };
   let resolutionSteps = 0;
   let resolutionBoundExceeded = false;
-  // Resolve one version per ontology namespace. Explore highest compatible
-  // versions first, but backtrack when another required edge narrows the
-  // intersection. The public compiler never claims an incomplete search valid.
-  const search = (pending: NeededPack[], selected: Map<string, OntologyPackManifest>, depth = 0): Map<string, OntologyPackManifest> | null => {
-    if (++resolutionSteps > 20_000 || depth > 256) { resolutionBoundExceeded = true; return null; }
-    const [needed, ...rest] = pending;
-    if (!needed) return selected;
-    const existing = selected.get(needed.ontologyId);
-    if (needed.ancestors.includes(needed.ontologyId)) return needed.required ? null : search(rest, selected, depth+1);
-    if (existing) {
-      return satisfiesOntologyVersionRange(existing.ontologyVersion, needed.version) || !needed.required
-        ? search(rest, selected, depth+1) : null;
-    }
-    for (const candidate of candidatesFor(needed)) {
-      const next = new Map(selected).set(candidate.ontologyId, candidate);
+  const pendingList = (items: NeededPack[], tail: Pending | null = null) => {
+    for (let index = items.length - 1; index >= 0; index--) tail = { needed: items[index]!, next: tail };
+    return tail;
+  };
+  const search = (): Map<string, OntologyPackManifest> | null => {
+    const selected = new Map<string, OntologyPackManifest>();
+    const undo: string[] = [];
+    const choices: Choice[] = [];
+    let pending = pendingList(roots.map(root => ({ ...root, required: true, ancestors: [] })));
+    const work = () => {
+      if (++resolutionSteps <= 20_000) return true;
+      resolutionBoundExceeded = true;
+      return false;
+    };
+    const choose = (choice: Choice) => {
+      const candidate = choice.candidates[choice.nextIndex++];
+      if (!candidate) {
+        if (choice.needed.required) return false;
+        pending = choice.rest;
+        return true;
+      }
+      if (!work()) return false;
+      selected.set(candidate.ontologyId, candidate);
+      undo.push(candidate.ontologyId);
       const dependencies = [...candidate.extends].sort((left,right) =>
         Number(right.required)-Number(left.required) || compareCanonicalStrings(left.ontologyId,right.ontologyId) ||
-        compareCanonicalStrings(left.version,right.version)).map(dep => ({ ...dep, ancestors:[...needed.ancestors, needed.ontologyId] }));
-      const result = search([...dependencies, ...rest], next, depth+1);
-      if (result) return result;
-      if (resolutionBoundExceeded) return null;
+        compareCanonicalStrings(left.version,right.version)).map(dep => ({ ...dep, ancestors:[...choice.needed.ancestors,choice.needed.ontologyId] }));
+      pending = pendingList(dependencies, choice.rest);
+      return true;
+    };
+    const canChoose = (choice: Choice) => choice.nextIndex < choice.candidates.length + Number(!choice.needed.required);
+    const backtrack = () => {
+      while (choices.length && !resolutionBoundExceeded) {
+        const choice = choices[choices.length-1]!;
+        while (undo.length > choice.undoMark) selected.delete(undo.pop()!);
+        if (!canChoose(choice)) { choices.pop(); continue; }
+        return choose(choice);
+      }
+      return false;
+    };
+    while (pending && !resolutionBoundExceeded) {
+      if (!work()) return null;
+      const { needed, next: rest } = pending;
+      const existing = selected.get(needed.ontologyId);
+      if (needed.ancestors.includes(needed.ontologyId)) {
+        if (!needed.required) pending = rest;
+        else if (!backtrack()) return null;
+        continue;
+      }
+      if (existing) {
+        if (satisfiesOntologyVersionRange(existing.ontologyVersion, needed.version) || !needed.required) pending = rest;
+        else if (!backtrack()) return null;
+        continue;
+      }
+      const choice: Choice = { needed, rest, candidates: candidatesFor(needed), nextIndex: 0, undoMark: undo.length };
+      if (!canChoose(choice)) {
+        if (!backtrack()) return null;
+        continue;
+      }
+      if (choice.candidates.length + Number(!needed.required) > 1) choices.push(choice);
+      if (!choose(choice)) return null;
     }
-    return needed.required ? null : search(rest, selected, depth+1);
+    return resolutionBoundExceeded ? null : selected;
   };
-  const resolved = search(roots.map(root => ({...root,required:true,ancestors:[]})), new Map());
+  const resolved = search();
   if (resolutionBoundExceeded) addDiagnostic(diagnostics,{level:"error",code:"dependency_resolution_budget_exceeded",
     message:"Ontology dependency search exceeded its bounded resolution budget."});
   const chooseManifest = (requirement: OntologyPackRequirement) => {
@@ -1207,11 +1253,17 @@ export function compileOntologyPackSet(
   const visited = new Set<string>();
   const visiting: string[] = [];
 
-  const visit = (
-    requirement: OntologyPackRequirement,
-    requiredBy: string | null,
-    required = true
-  ) => {
+  type Visit = { requirement: OntologyPackRequirement; requiredBy: string | null; required: boolean } | { exit: OntologyPackManifest };
+  const visits: Visit[] = [...roots].reverse().map(requirement => ({ requirement, requiredBy: null, required: true }));
+  while (!resolutionBoundExceeded && visits.length) {
+    const frame = visits.pop()!;
+    if ("exit" in frame) {
+      visiting.pop();
+      visited.add(manifestIdentity(frame.exit));
+      ordered.push(frame.exit);
+      continue;
+    }
+    const { requirement, requiredBy, required } = frame;
     const manifest = chooseManifest(requirement);
 
     if (!manifest) {
@@ -1242,7 +1294,7 @@ export function compileOntologyPackSet(
           ? `${requiredBy ?? "Root resolution"} requires ${requirement.ontologyId} at ${requirement.version}, but deployment mode permits accepted packs only.`
           : `${requiredBy ?? "Root resolution"} requires ${requirement.ontologyId} at ${requirement.version}, but no compatible version is available.`,
       });
-      return;
+      continue;
     }
 
     const identity = manifestIdentity(manifest);
@@ -1258,34 +1310,24 @@ export function compileOntologyPackSet(
           identity,
         ].join(" -> ")}.`,
       });
-      return;
+      continue;
     }
 
     if (visited.has(identity)) {
-      return;
+      continue;
     }
 
     visiting.push(identity);
-    [...manifest.extends]
-      .sort(
-        (left, right) =>
-          compareCanonicalStrings(left.ontologyId, right.ontologyId) ||
-          compareCanonicalStrings(left.version, right.version) ||
-          Number(right.required) - Number(left.required)
-      )
-      .forEach((dependency) =>
-        visit(
-          { ontologyId: dependency.ontologyId, version: dependency.version },
-          identity,
-          dependency.required
-        )
-      );
-    visiting.pop();
-    visited.add(identity);
-    ordered.push(manifest);
-  };
-
-  if (!resolutionBoundExceeded) roots.forEach((root) => visit(root, null));
+    visits.push({ exit: manifest });
+    const dependencies = [...manifest.extends].sort(
+      (left, right) => compareCanonicalStrings(left.ontologyId, right.ontologyId) ||
+        compareCanonicalStrings(left.version, right.version) || Number(right.required) - Number(left.required)
+    );
+    for (const dependency of dependencies.reverse()) visits.push({
+      requirement: { ontologyId: dependency.ontologyId, version: dependency.version },
+      requiredBy: identity, required: dependency.required,
+    });
+  }
   if (!resolved && !resolutionBoundExceeded) {
     const byNamespace = new Map<string, string>();
     for (const manifest of ordered) {
