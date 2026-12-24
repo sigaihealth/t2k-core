@@ -29,7 +29,7 @@ subpaths are server-side modules.
 
 Source mapping, canonical reconciliation, entity resolution, purpose-access,
 and persisted reconciliation-review APIs remain available in this
-`@t2kai/core@0.12.0-rc.1` candidate (not yet published or accepted by hosted Studio). The verified stable package is 0.11.0. This candidate adds the non-authorizing, versioned `@t2kai/core/reference-replay-v2` API; the v1 evaluator and historical receipts are unchanged.
+`@t2kai/core@0.12.0-rc.2` candidate (not yet published or accepted by hosted Studio). The verified stable package is 0.11.0. This candidate adds the non-authorizing, versioned `@t2kai/core/reference-replay-v2` API; the v1 evaluator and historical receipts are unchanged.
 
 Additions from the coordinated RC: `@t2kai/core/answer`, `@t2kai/core/composite-answer` and
 `@t2kai/core/shadow-review` provide bounded, read-only receipt replay and
@@ -192,7 +192,7 @@ Equivalent semantic input in the same mode produces identical resolution and
 definition hashes.
 
 Dependency and root versions take an exact version (`1.2.0`), `^1.2.0`,
-`~1.2.0`, comparators separated by spaces (`>=1.2.0 <2.0.0`) or `*`. A version
+`~1.2.0`, comparators separated by spaces (`>=1.2.0 <2.0.0`) or `*` (also `latest`). A version
 without a patch number, such as `1.2`, means `1.2.0`. The compiler reports any
 other form, such as `^1`, `1.x` or `>= 1.2.0`, as `unsupported_version_range`:
 an error for a required pack and a warning for an optional one.
