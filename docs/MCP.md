@@ -25,7 +25,19 @@ budget (source rows plus serialized result checks). The capabilities resource
 advertises the limit, and embedding hosts may tighten it. On an oversized
 database, use `get_active_policy` for a specific decision type or a separately
 authorized application query against a dedicated scoped reference database.
-This is not a pagination or multi-tenant query interface.
+The complete snapshot remains unchanged. To page a larger dedicated local
+reference database, the read-only `get_lifecycle_snapshot_page` tool requires
+an explicit `policyKey` and one collection: policyVersions, contexts, episodes,
+candidates, evaluations, or promotions. The maximum page size is 100 rows and
+2,000,000 serialized bytes (a host may tighten it). Pass the returned
+`nextCursor` unchanged with the same scope; null means done. It pins membership
+to persisted creation events at the first page and rejects ambiguous or
+missing creation evidence. Row values and lifecycle status are current at each
+page read, not a historical frozen copy; newer creations are excluded.
+Oversized pages fail closed, so retry with a smaller limit. This is a local
+trusted-application API, not a multi-tenant authorization or historical
+snapshot service; verify policy permission before disclosing results.
+Cursor event sequence numbers are decimal strings and not security tokens.
 
 ## Install and Check
 

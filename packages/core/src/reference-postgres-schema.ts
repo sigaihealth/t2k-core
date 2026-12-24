@@ -541,6 +541,17 @@ CREATE TABLE IF NOT EXISTS t2k_reference.lifecycle_events (
   created_at TIMESTAMPTZ NOT NULL
 );
 
+-- Optional scoped record pages use immutable creation events as membership
+-- anchors. These additive indexes do not change persisted row identity.
+CREATE INDEX IF NOT EXISTS t2k_reference_event_creation_lookup_idx
+  ON t2k_reference.lifecycle_events(object_type, object_id, event_type, sequence);
+CREATE INDEX IF NOT EXISTS t2k_reference_event_promoted_version_lookup_idx
+  ON t2k_reference.lifecycle_events ((payload->>'toPolicyVersionId'), sequence)
+  WHERE object_type = 'policy_promotion'
+    AND event_type IN ('candidate_promoted','candidate_promoted_and_deployed');
+CREATE INDEX IF NOT EXISTS t2k_reference_context_policy_idx
+  ON t2k_reference.decision_contexts(policy_version_id,id);
+
 CREATE INDEX IF NOT EXISTS t2k_reference_episode_policy_idx
   ON t2k_reference.decision_episodes(policy_version_id, lifecycle_status);
 CREATE INDEX IF NOT EXISTS t2k_reference_observation_episode_idx

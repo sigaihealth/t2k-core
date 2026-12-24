@@ -3142,4 +3142,59 @@ describePostgres("Postgres reference lifecycle", () => {
     expect(await lifecycle.recordExecutionReceipt(episode.id,{...delivery,receivedAt:"2026-01-31T16:00:00-08:00"},proposer)).toEqual(original);
   });
 
+  it("pages one policy collection with an immutable membership boundary, explicit scope and no partial oversized results", async () => {
+    const policyKey="scoped-pagination-fixture";
+    const record=await lifecycle.createPolicy({policyKey,decisionType:policyKey,label:"Scoped page fixture"},proposer);
+    const version=async(n:number)=>lifecycle.createPolicyVersion(policyKey,{
+      policyVersion:`1.0.${n}`,learningMode:"supervised_feedback",specification:behaviorSpecification,
+      rewardSpec,rationale:"Synthetic paging fixture version "+n
+    },proposer);
+    const [one,two,three]=[await version(1),await version(2),await version(3)];
+    const first=await lifecycle.snapshotPage({policyKey,collection:"policyVersions",limit:1});
+    expect(first.scope).toEqual({policyKey,policyId:record.id,collection:"policyVersions"});
+    expect(first.rows.map(row=>row.record.id)).toEqual([one.id]);
+    expect(first.nextCursor).not.toBeNull();
+    expect(first.consistency).toBe("event-bounded-membership-current-row-values");
+    const appended=await version(4);
+    await lifecycle.acceptPolicyVersion(policyKey,two.policyVersion,"Independent fixture.",reviewer);
+    const second=await lifecycle.snapshotPage({policyKey,collection:"policyVersions",limit:1,cursor:first.nextCursor!});
+    expect(second.rows.map(row=>row.record.id)).toEqual([two.id]);
+    expect(second.rows[0]!.record).toMatchObject({lifecycleStatus:"accepted"});
+    expect(second.throughEventSequence).toBe(first.throughEventSequence);
+    expect(BigInt(second.readAtEventSequence)).toBeGreaterThan(BigInt(first.readAtEventSequence));
+    const third=await lifecycle.snapshotPage({policyKey,collection:"policyVersions",limit:1,cursor:second.nextCursor!});
+    expect(third.rows.map(row=>row.record.id)).toEqual([three.id]);
+    expect(third.nextCursor).toBeNull();
+    const fresh=await lifecycle.snapshotPage({policyKey,collection:"policyVersions",limit:100});
+    expect(fresh.rows.map(row=>row.record.id)).toEqual([one.id,two.id,three.id,appended.id]);
+    const large=await lifecycle.createPolicyVersion(policyKey,{policyVersion:"1.0.5",learningMode:"supervised_feedback",
+      specification:behaviorSpecification,rewardSpec,rationale:"x".repeat(50_000)},proposer);
+    // An oversized lookahead must not prevent a small current page. Its own
+    // page must fail closed under this caller's lower byte limit.
+    const prefix=await lifecycle.snapshotPage({policyKey,collection:"policyVersions",limit:4},{maxRows:4,maxBytes:16_000});
+    expect(prefix.rows.map(row=>row.record.id)).toEqual([one.id,two.id,three.id,appended.id]);
+    expect(prefix.nextCursor).not.toBeNull();
+    await expect(lifecycle.snapshotPage({policyKey,collection:"policyVersions",limit:1,cursor:prefix.nextCursor!},
+      {maxRows:1,maxBytes:16_000})).rejects.toThrow("No partial rows");
+    const big=await lifecycle.snapshotPage({policyKey,collection:"policyVersions",limit:1,cursor:prefix.nextCursor!});
+    expect(big.rows.map(row=>row.record.id)).toEqual([large.id]);
+    await expect(lifecycle.snapshotPage({policyKey:"harborlight-dispatch",collection:"policyVersions",cursor:first.nextCursor!})).rejects.toThrow("does not belong");
+    await expect(lifecycle.snapshotPage({policyKey,collection:"contexts",cursor:first.nextCursor!})).rejects.toThrow("Invalid scoped snapshot");
+    await expect(lifecycle.snapshotPage({policyKey,collection:"policyVersions",cursor:{...first.nextCursor!,afterEventSequence:"0"}})).rejects.toThrow("Invalid scoped snapshot");
+    await expect(lifecycle.snapshotPage({policyKey,collection:"policyVersions",limit:1},{maxRows:1,maxBytes:10})).rejects.toThrow("No partial rows");
+    await expect(lifecycle.snapshotPage({policyKey,collection:"policyVersions",limit:101})).rejects.toThrow("row bound");
+    // Read every collection of the existing synthetic governed lifecycle,
+    // including versions created by staged/active promotion events.
+    for (const collection of ["policyVersions","contexts","episodes","candidates","evaluations","promotions"] as const) {
+      const seen=new Set<string>(); let cursor;
+      do {
+        const page=await lifecycle.snapshotPage({policyKey:"harborlight-dispatch",collection,limit:5,cursor});
+        for(const row of page.rows){expect(seen.has(row.record.id)).toBe(false);seen.add(row.record.id);}
+        cursor=page.nextCursor??undefined;
+      }while(cursor);
+      expect(seen.size).toBeGreaterThan(0);
+      expect(seen.has(one.id)).toBe(false);
+    }
+  });
+
 });
