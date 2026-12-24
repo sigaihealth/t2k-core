@@ -306,6 +306,25 @@ export function satisfiesOntologyVersionRange(
   return testComparator(version, range);
 }
 
+// A range in any other form matches no version at all.
+function isSupportedVersionRange(rangeValue: string) {
+  const range = rangeValue.trim();
+
+  if (!range || range === "*" || range.toLowerCase() === "latest") {
+    return true;
+  }
+
+  if (/^[\^~]/.test(range)) {
+    return parseSemanticVersion(range.slice(1)) !== null;
+  }
+
+  const comparators = /^[<>=]/.test(range) ? range.split(/\s+/) : [range];
+  return comparators.every(
+    (comparator) =>
+      parseSemanticVersion(comparator.replace(/^(?:>=|<=|>|<|=)/, "")) !== null
+  );
+}
+
 function manifestIdentity(manifest: OntologyPackManifest) {
   return `${manifest.ontologyId}@${manifest.ontologyVersion}`;
 }
@@ -1267,6 +1286,16 @@ export function compileOntologyPackSet(
     const manifest = chooseManifest(requirement);
 
     if (!manifest) {
+      if (!isSupportedVersionRange(requirement.version)) {
+        addDiagnostic(diagnostics, {
+          level: required ? "error" : "warning",
+          code: "unsupported_version_range",
+          ontologyId: requirement.ontologyId,
+          message: `${requiredBy ?? "Root resolution"} requires ${requirement.ontologyId} at ${requirement.version}, but this form of version range is not supported. Use 1.2.0, ^1.2.0, ~1.2.0, >=1.2.0 <2.0.0 or *.`,
+        });
+        continue;
+      }
+
       const compatibleUnaccepted =
         mode === "deployment" &&
         (catalog.get(requirement.ontologyId) ?? []).some(

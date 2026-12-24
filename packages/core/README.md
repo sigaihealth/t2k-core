@@ -188,6 +188,12 @@ silently shadow an accepted version or enter a deployment resolution.
 Equivalent semantic input in the same mode produces identical resolution and
 definition hashes.
 
+Dependency and root versions take an exact version (`1.2.0`), `^1.2.0`,
+`~1.2.0`, comparators separated by spaces (`>=1.2.0 <2.0.0`) or `*`. A version
+without a patch number, such as `1.2`, means `1.2.0`. The compiler reports any
+other form, such as `^1`, `1.x` or `>= 1.2.0`, as `unsupported_version_range`:
+an error for a required pack and a warning for an optional one.
+
 ## Validate the Standard
 
 ```ts
