@@ -829,3 +829,12 @@ persistence.
 ## License
 
 Apache-2.0. Contributions require DCO sign-off in the public repository.
+
+### Proposed strict reference replay v2 (unreleased source proposal)
+
+The [versioned review-only contract](../../docs/releases/reference-replay-v2-proposal.md)
+binds exact ordered replay evidence, equal baseline-owned thresholds, a
+reviewed baseline commitment and caller-declared package identity to a
+recomputable numeric result. Legacy diagnostics never confer eligibility.
+It leaves stable v1 evaluator and receipt semantics unchanged; do not use
+this source proposal as a published registry artifact or activation approval.

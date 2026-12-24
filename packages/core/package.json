@@ -78,7 +78,13 @@
       "import": "./dist/shadow-review.js",
       "default": "./dist/shadow-review.js"
     },
-    "./schema/t2k-shadow-review.v1.json": "./dist/schema/t2k-shadow-review.v1.schema.json"
+    "./schema/t2k-shadow-review.v1.json": "./dist/schema/t2k-shadow-review.v1.schema.json",
+    "./reference-replay-v2": {
+      "types": "./dist/reference-replay-v2.d.ts",
+      "import": "./dist/reference-replay-v2.js",
+      "default": "./dist/reference-replay-v2.js"
+    },
+    "./schema/t2k-reference-replay.v2.json": "./dist/schema/t2k-reference-replay.v2.schema.json"
   },
   "types": "./dist/index.d.ts",
   "scripts": {
