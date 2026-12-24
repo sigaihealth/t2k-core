@@ -23,6 +23,7 @@ import {
 } from "@t2kai/core";
 import { compileOntologyPackSet } from "@t2kai/core/compiler";
 import { compileOwlProofs, verifyOwlProofs } from "@t2kai/core/owl-proofs";
+import { compareOwlLineage, deriveOwlLineage, verifyOwlLineage } from "@t2kai/core/owl-lineage";
 import {
   compileGraphFunction,
   executeGraphFunction,
@@ -64,6 +65,20 @@ const proof = { ...path, s: ns + "O", via: ns + "L", o: ns + "P" };
 assert.equal(verifyOwlProofs(facts, [proof]), true);
 assert.equal(verifyOwlProofs(facts.slice(1), [proof]), false);
 assert.equal(verifyOwlProofs(facts.slice(0, -1), [proof]), false);
+
+// A second rule consumes the chain conclusion. Losing a witness must
+// also retract the downstream conclusion when there is no other support.
+const lineageInput = [
+  ...facts,
+  quad(ns + "includesProduct", owl + "inverseOf", ns + "partOfOrder"),
+];
+const lineage = deriveOwlLineage(lineageInput);
+const downstream = row => row.s === ns + "P" && row.p === ns + "partOfOrder" && row.o === ns + "O";
+assert.ok(lineage.facts.some(row => downstream(row) && !row.asserted && row.depth === 3));
+assert.equal(verifyOwlLineage(lineageInput, JSON.parse(JSON.stringify(lineage))), true);
+const edited = lineageInput.filter(row => row.predicate.value !== ns + "product");
+assert.equal(verifyOwlLineage(edited, lineage), false);
+assert.ok(compareOwlLineage(lineage, deriveOwlLineage(edited)).lost.some(downstream));
 
 const manifest = {
   manifestType: "t2k.ontology-pack",
@@ -285,6 +300,7 @@ try {
   assert.equal(build.version, installedManifest.version);
   assert.ok(Object.hasOwn(installedManifest.t2kReasoningBuild.files, "dist/reasoning.js"));
   assert.ok(Object.hasOwn(installedManifest.t2kReasoningBuild.files, "dist/owl-proofs.js"));
+  assert.ok(Object.hasOwn(installedManifest.t2kReasoningBuild.files, "dist/owl-lineage.js"));
   assert.ok(Object.hasOwn(installedManifest.t2kReasoningBuild.files, "dist/schema/t2k-ontology-pack.v1.schema.json"));
   const executablePath = path.join(path.dirname(installedManifestPath), "dist/reasoning.js");
   const executableBytes = await readFile(executablePath);

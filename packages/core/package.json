@@ -1,6 +1,6 @@
 {
   "name": "@t2kai/core",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Contracts, ontology pack compiler, and API client for governed T2K decision systems.",
   "license": "Apache-2.0",
   "keywords": [
@@ -48,6 +48,11 @@
       "types": "./dist/owl-proofs.d.ts",
       "import": "./dist/owl-proofs.js",
       "default": "./dist/owl-proofs.js"
+    },
+    "./owl-lineage": {
+      "types": "./dist/owl-lineage.d.ts",
+      "import": "./dist/owl-lineage.js",
+      "default": "./dist/owl-lineage.js"
     },
     "./postgres": {
       "types": "./dist/reference-postgres.d.ts",
