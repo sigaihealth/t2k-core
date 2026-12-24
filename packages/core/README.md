@@ -29,9 +29,7 @@ subpaths are server-side modules.
 
 Source mapping, canonical reconciliation, entity resolution, purpose-access,
 and persisted reconciliation-review APIs remain available in this
-`@t2kai/core@0.11.0` stable release draft (not published or independently
-accepted by hosted Studio). The public candidate is 0.11.0-rc.2;
-the prior stable package is 0.10.0.
+`@t2kai/core@0.12.0-rc.1` candidate (not yet published or accepted by hosted Studio). The verified stable package is 0.11.0. This candidate adds the non-authorizing, versioned `@t2kai/core/reference-replay-v2` API; the v1 evaluator and historical receipts are unchanged.
 
 Additions from the coordinated RC: `@t2kai/core/answer`, `@t2kai/core/composite-answer` and
 `@t2kai/core/shadow-review` provide bounded, read-only receipt replay and

@@ -4,7 +4,18 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
-## [0.11.0] — stable release preparation (unpublished)
+## [0.12.0-rc.1] — candidate preparation (unpublished)
+
+- Add bounded, versioned strict reference replay and exact hash-bound receipt
+  verification; baseline-owned four-gate policy, explicit eligibility versus
+  authorization, and legacy diagnostic mode.
+- Preserve v1 replay behavior, existing database and ontology schemas, and
+  every historical receipt. No action or production policy is authorized.
+- Coordinate exact candidate pins for MCP 0.7.0-rc.1 and create-t2k 0.8.0-rc.1.
+  Existing stable registry versions remain unchanged.
+- See [candidate and migration notes](docs/releases/0.12.0-rc.1.md).
+
+## [0.11.0] — stable release (2026-12-24)
 
 - Prepare distinct stable package identities Core 0.11.0, MCP 0.6.0 and
   create-t2k 0.7.0. Both downstream packages and both generated profiles pin
