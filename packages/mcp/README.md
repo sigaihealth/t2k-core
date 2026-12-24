@@ -6,10 +6,11 @@ reconcile supplied evidence, propose reversible entity links, evaluate
 purpose-limited access and policies, and optionally inspect or write a local
 governed lifecycle.
 
-Node.js 20.10 or newer is required. This candidate pins Core 0.11.0-rc.2;
-run the candidate commands only after the exact registry artifacts are verified.
-Stable users can continue using MCP 0.5.0 (Core 0.8.0) until the coordinated
-stable release is available.
+Node.js 20.10 or newer is required. This stable release draft pins Core
+0.11.0 exactly; run the 0.6.0 commands only after the exact stable registry
+artifacts are verified. The separately published RC is MCP 0.6.0-rc.1 with
+Core 0.11.0-rc.2; prior stable users can continue using MCP 0.5.0
+(Core 0.8.0). Hosted Studio acceptance is not established by this draft.
 
 ## Start in the Safe Default Mode
 
@@ -20,7 +21,7 @@ Use this standard MCP host configuration:
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.6.0-rc.1"]
+      "args": ["-y", "@t2kai/mcp@0.6.0"]
     }
   }
 }
@@ -113,7 +114,7 @@ Set `T2K_DATABASE_URL` to expose lifecycle inspection without enabling writes:
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.6.0-rc.1"],
+      "args": ["-y", "@t2kai/mcp@0.6.0"],
       "env": {
         "T2K_DATABASE_URL": "postgresql://postgres:postgres@127.0.0.1:5432/t2k",
         "T2K_MCP_AUTO_MIGRATE": "true"

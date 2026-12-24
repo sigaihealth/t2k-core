@@ -72,3 +72,43 @@ test("both downstream workflows verify Core registry preflight before publicatio
     assert.ok(gate>=0&&gate<source.indexOf("npm publish"));
   }
 });
+
+// Current stable draft identity checks; keep the historical RC fixtures above.
+test("coordinated stable draft manifests, both template pins and lock agree exactly",async()=>{
+  const read=async(file)=>JSON.parse(await fs.readFile(new URL("../"+file,import.meta.url),"utf8"));
+  const root=await read("package.json"),core=await read("packages/core/package.json"),
+    mcp=await read("packages/mcp/package.json"),scaffold=await read("packages/create-t2k/package.json"),lock=await read("package-lock.json");
+  assert.equal(root.version,"0.11.0");assert.equal(core.version,"0.11.0");assert.equal(mcp.version,"0.6.0");assert.equal(scaffold.version,"0.7.0");
+  assert.equal(mcp.dependencies["@t2kai/core"],core.version);
+  for(const profile of ["template","template-integration-hub"]){
+    assert.equal((await read(`packages/create-t2k/${profile}/package.json.template`)).dependencies["@t2kai/core"],core.version);
+  }
+  assert.equal(lock.version,root.version);assert.equal(lock.packages[""].version,root.version);
+  assert.equal(lock.packages["packages/core"].version,core.version);
+  assert.equal(lock.packages["packages/mcp"].version,mcp.version);
+  assert.equal(lock.packages["packages/mcp"].dependencies["@t2kai/core"],core.version);
+  assert.equal(lock.packages["packages/create-t2k"].version,scaffold.version);
+  for(const [manifest,prefix] of [[core,"core-v"],[mcp,"mcp-v"],[scaffold,"create-t2k-v"]]){
+    assert.equal(selectReleaseChannel({packageName:manifest.name,version:manifest.version,tag:prefix+manifest.version}),"latest");
+  }
+});
+test("coordinated stable downstream publication requires exact stable latest Core, not the RC",()=>{
+  const stable=publishedCoreFixture();
+  stable.dependentManifest={name:"@t2kai/mcp",version:"0.6.0",dependencies:{"@t2kai/core":"0.11.0"}};
+  stable.dependentTag="mcp-v0.6.0";
+  stable.coreManifest={name:"@t2kai/core",version:"0.11.0"};
+  stable.registryCore.version="0.11.0";
+  stable.coreTags={next:"0.11.0-rc.2",latest:"0.11.0"};
+  assert.equal(verifyRegistryCoreDependency(stable).channel,"latest");
+  for(const mutate of [
+    v=>v.coreTags.latest="0.10.0",
+    v=>v.registryCore.version="0.11.0-rc.2",
+    v=>v.dependentManifest.dependencies["@t2kai/core"]="0.11.0-rc.2",
+    v=>v.registryCore.gitHead="b".repeat(40)
+  ]) {const input=structuredClone(stable);mutate(input);assert.throws(()=>verifyRegistryCoreDependency(input));}
+  const scaffold=structuredClone(stable);
+  scaffold.dependentManifest={name:"create-t2k",version:"0.7.0"};scaffold.dependentTag="create-t2k-v0.7.0";
+  scaffold.templatePins=["0.11.0","0.11.0"];
+  assert.equal(verifyRegistryCoreDependency(scaffold).channel,"latest");
+  scaffold.templatePins[1]="0.11.0-rc.2";assert.throws(()=>verifyRegistryCoreDependency(scaffold));
+});

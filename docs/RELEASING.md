@@ -96,7 +96,43 @@ handshake, registry signatures and provenance, and the preserved stable tags.
 An unpublished or mismatched artifact fails closed. No candidate is labeled
 stable or uses the `latest` channel; do not move existing release tags.
 
-See [candidate upgrade and migration notes](releases/0.11.0-rc.2.md).
+See [historical candidate upgrade and migration notes](releases/0.11.0-rc.2.md).
+
+### Coordinated 0.11 stable draft gate
+
+The published RC cohort remains separately versioned and verified; preparation
+of stable version identities is not approval to publish. Before creating any
+stable tag, record independent acceptance of the **exact public RC artifacts**
+in the intended Studio candidate, including version/integrity/build binding,
+source and graph evidence behavior, tenant/authorization checks, lifecycle
+and job regressions, migration/rollback rehearsal and explicit reviewed
+acceptance. Record the verified RC acceptance separately from stable artifact
+publication (see the current release notes). Do not use a local
+tarball or a generic healthy page as a registry-backed host acceptance result.
+
+The reviewed stable source must pass clean Node 20 and 22 CI, the complete
+local release gates and PostgreSQL 16 checks, protected main review and all
+signed-tag/trusted-publisher preconditions above. The stable artifacts have
+their own distinct versions, packaging/build identities and annotated tags:
+`core-v0.11.0`, `mcp-v0.6.0`, `create-t2k-v0.7.0`. Do not retag a
+candidate as stable or overwrite any immutable RC artifact. Publish Core to
+`latest` first, verify exact registry commit/integrity/provenance and clean
+install, then publish MCP and scaffold with their separately verified tag and
+Core dependency preflight. After each step use the public-registry verifier:
+
+```bash
+node scripts/verify-published-cohort.mjs --channel latest \
+  --core 0.11.0 --core-commit <published-stable-core-commit>
+```
+
+Only after each dependent stable artifact is published, add its exact version
+and expected signed release commit using `--mcp 0.6.0 --mcp-commit ...` and
+`--scaffold 0.7.0 --scaffold-commit ...`. Confirm the RC `next` tags and the
+previous immutable versions remain available; never rewrite historical
+receipts. Stable package acceptance in a host is separately required after
+publication, because version/build identity changes even if semantic source
+code is unchanged. See the [stable draft notes](releases/0.11.0.md).
+
 
 Core 0.10.0 adds the optional OWL lineage module. Publish only `core-v0.10.0`.
 The adapter and scaffold source pins follow Core 0.10.0 for local checks.

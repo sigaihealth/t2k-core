@@ -29,13 +29,14 @@ subpaths are server-side modules.
 
 Source mapping, canonical reconciliation, entity resolution, purpose-access,
 and persisted reconciliation-review APIs remain available in this
-`@t2kai/core@0.11.0-rc.2` local release candidate (not published). The
-current stable package is 0.10.0.
+`@t2kai/core@0.11.0` stable release draft (not published or independently
+accepted by hosted Studio). The public candidate is 0.11.0-rc.2;
+the prior stable package is 0.10.0.
 
-Candidate additions: `@t2kai/core/answer`, `@t2kai/core/composite-answer` and
+Additions from the coordinated RC: `@t2kai/core/answer`, `@t2kai/core/composite-answer` and
 `@t2kai/core/shadow-review` provide bounded, read-only receipt replay and
 offline candidate review. They neither authenticate source claims nor authorize
-a decision or activate a policy. See the repository candidate release notes.
+a decision or activate a policy. See the repository stable draft release and migration notes.
 
 Dependency resolution chooses one version per ontology namespace and deterministically backtracks across compatible required ranges, up to 20,000 search states and depth 256; an exhausted search fails closed.
 
