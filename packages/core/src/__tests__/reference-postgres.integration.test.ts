@@ -881,6 +881,11 @@ describePostgres("Postgres reference lifecycle", () => {
       ])
     );
 
+    expect(snapshot.rewardEvidenceSummaries).toEqual(expect.arrayContaining([
+      expect.objectContaining({episodeCount:8, observedRewardCount:8, guardrailViolationCount:0,unknownOutcomeCount:0,confidenceInterval:null}),
+      expect.objectContaining({episodeCount:16, observedRewardCount:16, guardrailViolationCount:0,unknownOutcomeCount:0,confidenceInterval:null}),
+    ]));
+
     await expect(
       pool.query(
         "UPDATE t2k_reference.lifecycle_events SET payload = '{}'::jsonb WHERE sequence = 1"
@@ -2961,6 +2966,7 @@ describePostgres("Postgres reference lifecycle", () => {
     );
     const proposedCandidate = await createLegacyGateCandidate("1.5.0");
     const before = await aggregateEpisodeCount();
+    const unknownBefore = (await lifecycle.snapshot()).rewardEvidenceSummaries.reduce((n,row)=>n+row.unknownOutcomeCount,0);
     await insertLegacyUnboundAssessment(
       trainingEpisodeIds[0]!,
       ":legacy-unbound-training"
@@ -3019,6 +3025,7 @@ describePostgres("Postgres reference lifecycle", () => {
     ).rejects.toThrow("Every holdout episode must be closed, rewarded");
 
     expect(await aggregateEpisodeCount()).toBe(before - 2);
+    expect((await lifecycle.snapshot()).rewardEvidenceSummaries.reduce((n,row)=>n+row.unknownOutcomeCount,0)).toBe(unknownBefore+2);
   });
   it("binds the validated pre-await policy/context snapshots to canonical persisted evidence and an independently retained event prefix", async () => {
     const policyKey = "synthetic-frozen-integrity";
@@ -3091,6 +3098,15 @@ describePostgres("Postgres reference lifecycle", () => {
     }
     await lifecycle.assessReward(episode.id,{assessmentKey:"original-observation"},rewardEngine);
     expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({valid:true,fullyBound:true,invalidAuthorizationIds:[],invalidObservationIds:[]});
+    await lifecycle.recordObservation(episode.id,{measureRef:rewardSpec[1]!.measureRef,observedValue:0.9,unit:"ratio",
+      observationWindow:"7d",sourceRefs:["fixture://guardrail-violation"],observedAt:"2026-02-02T00:00:00Z"},proposer);
+    const penalty=await lifecycle.assessReward(episode.id,{assessmentKey:"categorical-guardrail"},rewardEngine);
+    expect(penalty).toMatchObject({lifecycleStatus:"guardrail_violation",scalarReward:null,evaluationReward:-1});
+    await lifecycle.closeEpisode(episode.id,"Synthetic terminal guardrail reviewed.",reviewer);
+    expect((await lifecycle.snapshot()).rewardEvidenceSummaries).toContainEqual(expect.objectContaining({
+      policyVersionId:version.id,episodeCount:1,observedRewardCount:0,guardrailViolationCount:1,unknownOutcomeCount:0,
+      observedRewardMean:null,penalizedEvaluationUtilityMean:-1,confidenceInterval:null
+    }));
     expect(await lifecycle.verifyEventChain({eventCount:anchor.eventCount,headHash:anchor.headHash})).toMatchObject({valid:true,anchorMatched:true});
     expect(await lifecycle.verifyEventChain({eventCount:anchor.eventCount,headHash:"a".repeat(64)})).toMatchObject({valid:false,anchorMatched:false,invalidSequence:null});
     expect(await lifecycle.verifyEventChain({eventCount:anchor.eventCount+1000,headHash:anchor.headHash})).toMatchObject({valid:false,anchorMatched:false});

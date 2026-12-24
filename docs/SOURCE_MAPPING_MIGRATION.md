@@ -121,8 +121,8 @@ mapping hash.
   attest the actual target property schema.
 - Numbers must be finite (unsafe integers rejected); integer requires a safe
   JSON integer; string_list contains strings; date uses a genuine YYYY-MM-DD
-  calendar date; timestamp requires an explicit offset or Z with supported
-  precision. No type coercion is inferred. `iso_date` emits a timestamp, not
+  calendar date (positive calendar years 0001–9999); timestamp requires an explicit offset or Z with supported
+  precision and a canonical UTC instant in that same range. No type coercion is inferred. `iso_date` emits a timestamp, not
   the date-only lexical format.
 - Explicit null can be retained only for an optional field with
   `allowNull: true`; null never establishes a canonical known value. A

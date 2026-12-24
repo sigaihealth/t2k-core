@@ -439,6 +439,10 @@ export function evaluateReferenceReward(input: {
       spec,
       observations
     );
+    if ((typeof observedValue === "number" && !Number.isFinite(observedValue)) ||
+        (typeof baselineValue === "number" && !Number.isFinite(baselineValue))) {
+      throw new ReferenceRewardError(`Reward dimension ${spec.measureRef} has non-finite aggregated numeric evidence.`);
+    }
     const evidenceFailure =
       evidenceMode === "strict" ? strictEvidenceFailure(spec, matches) : null;
     if (evidenceFailure) {
@@ -473,6 +477,7 @@ export function evaluateReferenceReward(input: {
     }
 
     let score: number | null = null;
+    let guardrailBreached = false;
     let explanation = "";
     if (spec.direction === "maximize" || spec.direction === "minimize") {
       if (typeof baselineValue !== "number" || !Number.isFinite(baselineValue)) {
@@ -481,17 +486,21 @@ export function evaluateReferenceReward(input: {
         const scale = Math.max(Math.abs(baselineValue), spec.tolerance ?? 1e-9);
         const delta = (observedValue - baselineValue) / scale;
         score = clampScore(spec.direction === "maximize" ? delta : -delta);
+        guardrailBreached = spec.direction === "maximize" ? observedValue < baselineValue : observedValue > baselineValue;
         explanation = `${spec.direction} score compares the observation with its baseline.`;
       }
     } else if (spec.direction === "target") {
       const target = spec.target!;
       const tolerance = spec.tolerance ?? Math.max(Math.abs(target) * 0.1, 1e-9);
-      score = clampScore(1 - Math.abs(observedValue - target) / tolerance);
+      const distance = Math.abs(observedValue - target);
+      score = clampScore(1 - distance / tolerance);
+      guardrailBreached = distance > tolerance;
       explanation = "Target score reflects distance from the declared target and tolerance.";
     } else {
       const minimum = spec.minimum!;
       const maximum = spec.maximum!;
-      if (observedValue >= minimum && observedValue <= maximum) {
+      guardrailBreached = observedValue < minimum || observedValue > maximum;
+      if (!guardrailBreached) {
         score = 1;
       } else {
         const width = Math.max(maximum - minimum, spec.tolerance ?? 1e-9);
@@ -504,6 +513,9 @@ export function evaluateReferenceReward(input: {
       explanation =
         "Range score is positive only when the observation remains inside the guardrail.";
     }
+    if (score !== null && !Number.isFinite(score)) {
+      throw new ReferenceRewardError(`Reward dimension ${spec.measureRef} has non-finite score arithmetic.`);
+    }
     return {
       measureRef: spec.measureRef,
       direction: spec.direction,
@@ -513,7 +525,7 @@ export function evaluateReferenceReward(input: {
       weight: spec.weight,
       weightedScore: score === null ? null : score * spec.weight,
       guardrail: spec.guardrail,
-      guardrailViolated: spec.guardrail && score !== null && score < 0,
+      guardrailViolated: spec.guardrail && score !== null && guardrailBreached,
       complete: score !== null || !spec.required,
       explanation,
     };
@@ -538,6 +550,9 @@ export function evaluateReferenceReward(input: {
           0
         ) / totalWeight
       : null;
+  if (!Number.isFinite(totalWeight) || (weightedReward !== null && !Number.isFinite(weightedReward))) {
+    throw new ReferenceRewardError("Reward weight or weighted total is not finite.");
+  }
   const scalarReward = guardrailViolated ? null : weightedReward;
   const evaluationReward = guardrailViolated
     ? REFERENCE_GUARDRAIL_EVALUATION_PENALTY

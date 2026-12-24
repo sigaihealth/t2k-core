@@ -1083,7 +1083,7 @@ function registerLifecycleReadTools(
     {
       title: "Get T2K lifecycle snapshot",
       description:
-        "Read a complete bounded local lifecycle snapshot. Oversized snapshots fail closed; use get_active_policy or get_lifecycle_snapshot_page for an explicit scope.",
+        "Read a complete bounded local lifecycle snapshot. Use rewardEvidenceSummaries for descriptive recorded observed rewards, separate guardrail violations and unknown outcomes; legacy rewardAggregates are evaluation utility diagnostics, not observed confidence. Oversized snapshots fail closed; use get_active_policy or get_lifecycle_snapshot_page for an explicit scope.",
       outputSchema,
       annotations: readOnlyAnnotations,
     },
