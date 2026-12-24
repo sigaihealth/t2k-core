@@ -3068,7 +3068,29 @@ describePostgres("Postgres reference lifecycle", () => {
     const episode = await lifecycle.openEpisode({episodeKey:"synthetic-frozen-episode", contextKey:context.contextKey,
       authorizedDecisionId:authorization.id,externalEffect:false},proposer);
     expect(episode.stateSnapshot).toEqual(context.stateSnapshot);
-    expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({valid:true,invalidPolicyVersionIds:[],invalidContextIds:[]});
+    const observation = await lifecycle.recordObservation(episode.id,{measureRef:rewardSpec[0]!.measureRef, observedValue:0.8,
+      baselineValue:0.7,unit:"ratio",observationWindow:"7d",sourceRefs:["fixture://frozen-observation"],observedAt:"2026-02-01T00:00:00Z"},proposer);
+    expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({valid:true,fullyBound:true,invalidPolicyVersionIds:[],invalidContextIds:[],invalidAuthorizationIds:[],invalidObservationIds:[]});
+    // Ordinary row mutation leaves the separate unkeyed event chain intact;
+    // the content verifier must still detect it and block subsequent use.
+    await pool.query("UPDATE t2k_reference.authorized_decisions SET selected_action='rebalance_route' WHERE id=$1",[authorization.id]);
+    try {
+      expect((await lifecycle.verifyEventChain()).valid).toBe(true);
+      expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({valid:false,fullyBound:false,invalidAuthorizationIds:[authorization.id]});
+      await expect(lifecycle.assessReward(episode.id,{assessmentKey:"edited-auth"},rewardEngine)).rejects.toThrow(/authorized action/i);
+    } finally {
+      await pool.query("UPDATE t2k_reference.authorized_decisions SET selected_action=$2 WHERE id=$1",[authorization.id,authorization.selectedAction]);
+    }
+    await pool.query("UPDATE t2k_reference.episode_observations SET observed_value='0.1'::jsonb WHERE id=$1",[observation.id]);
+    try {
+      expect((await lifecycle.verifyEventChain()).valid).toBe(true);
+      expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({valid:false,fullyBound:false,invalidObservationIds:[observation.id]});
+      await expect(lifecycle.assessReward(episode.id,{assessmentKey:"edited-observation"},rewardEngine)).rejects.toThrow(/observation content/i);
+    } finally {
+      await pool.query("UPDATE t2k_reference.episode_observations SET observed_value=$2::jsonb WHERE id=$1",[observation.id,JSON.stringify(observation.observedValue)]);
+    }
+    await lifecycle.assessReward(episode.id,{assessmentKey:"original-observation"},rewardEngine);
+    expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({valid:true,fullyBound:true,invalidAuthorizationIds:[],invalidObservationIds:[]});
     expect(await lifecycle.verifyEventChain({eventCount:anchor.eventCount,headHash:anchor.headHash})).toMatchObject({valid:true,anchorMatched:true});
     expect(await lifecycle.verifyEventChain({eventCount:anchor.eventCount,headHash:"a".repeat(64)})).toMatchObject({valid:false,anchorMatched:false,invalidSequence:null});
     expect(await lifecycle.verifyEventChain({eventCount:anchor.eventCount+1000,headHash:anchor.headHash})).toMatchObject({valid:false,anchorMatched:false});
