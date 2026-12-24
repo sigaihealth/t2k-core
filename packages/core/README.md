@@ -575,6 +575,32 @@ supply `{ maxRows, maxBytes }` to fail closed on oversized evidence. This is
 not pagination or tenant filtering. MCP always uses a bounded whole snapshot,
 and oversized requests return an error rather than a misleading partial state.
 
+For larger local reference databases, `snapshotPage({ policyKey, collection,
+limit, cursor })` reads exactly one policy's record collection, with up to 100
+rows and a 2,000,000-byte limit. Collections are `policyVersions`, `contexts`,
+`episodes`, `candidates`, `evaluations`, and `promotions`. Always supply the
+explicit policy key and authorize that scope in the calling application.
+
+The first page pins a high-water event sequence; pass the complete returned
+`nextCursor` back unchanged with the same policy and collection until it is
+null. Later creations are excluded, even when their business timestamps are
+earlier than other records. Missing or ambiguous creation events fail closed
+instead of silently omitting legacy records. Oversized pages return an error;
+retry with a smaller row limit. The cursor is a continuation position, not an
+authorization token or signature. The opted-in page limits may be tightened
+by a trusted host.
+
+Membership is bounded by immutable creation events, not a multi-request
+historic snapshot of mutable fields. A version's current review or deployment
+status may change between pages. Each page reports both its original membership
+cutoff and current read event sequence as decimal strings. Reward aggregates
+and whole-chain verification are separate operations, not silently presented
+as per-page results. The local reference API assumes a trusted, dedicated
+database/host; global event sequence positions may reveal activity across
+policies, so do not expose these cursors as-is in a multi-tenant service.
+The additive migration creates lookup indexes for this read path; plan
+migration locks on a large database before enabling it.
+
 ```ts
 import { PostgresReferenceLifecycle } from "@t2kai/core/postgres";
 

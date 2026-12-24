@@ -1282,6 +1282,7 @@ describe("T2K MCP mutation boundary", () => {
       const names = listed.tools.map((tool) => tool.name);
       expect(names).toContain("get_active_policy");
       expect(names).toContain("get_lifecycle_snapshot");
+      expect(names).toContain("get_lifecycle_snapshot_page");
       expect(names).toContain("verify_event_chain");
       expect(names).not.toContain("create_reasoning_policy");
 
@@ -1416,6 +1417,32 @@ describePostgres("T2K MCP Postgres mode", () => {
       const body=JSON.parse((resource.contents[0] as {text:string}).text);
       expect(body).toEqual({error:expect.stringContaining("no partial snapshot")});
       expect((await client.callTool({name:"get_active_policy",arguments:{decisionType:"bounded."+suffix}})).isError).not.toBe(true);
+    } finally {await client.close();await runtime.close();}
+  });
+
+  it("pages policy versions over MCP without disclosing unrelated scopes",async()=>{
+    const runtime=await createT2kMcpRuntime({connectionString:databaseUrl,autoMigrate:true,
+      allowMutations:true,actorId:"agent:paged-snapshot"});
+    const client=await connect(runtime);
+    try {
+      const key="page-"+randomUUID();
+      const created=await client.callTool({name:"create_reasoning_policy",arguments:{policyKey:key,label:"Paged policy",decisionType:key}});
+      expect(created.isError).not.toBe(true);
+      const rewardSpec=[{measureRef:"synthetic.score",label:"Score",direction:"maximize",weight:1,required:true,guardrail:false,
+        unit:"ratio",observationWindow:"7d",aggregation:"latest",baselineMethod:"explicit",attributionMethod:"human_review"}];
+      for (const policyVersion of ["1.0.0","1.0.1"]) {
+        const proposed=await client.callTool({name:"propose_policy_version",arguments:{policyKey:key,policyVersion,learningMode:"none",specification,rewardSpec,rationale:"Synthetic page test"}});
+        expect(proposed.isError).not.toBe(true);
+      }
+      const first=await client.callTool({name:"get_lifecycle_snapshot_page",arguments:{policyKey:key,collection:"policyVersions",limit:1}});
+      expect(first.isError).not.toBe(true);
+      const page=structuredResult(first) as {rows:Array<{record:{policyVersion:string}}>;nextCursor:Record<string,unknown>|null};
+      expect(page.rows.map(row=>row.record.policyVersion)).toEqual(["1.0.0"]);
+      expect(page.nextCursor).not.toBeNull();
+      const second=await client.callTool({name:"get_lifecycle_snapshot_page",arguments:{policyKey:key,collection:"policyVersions",limit:1,cursor:page.nextCursor}});
+      expect(structuredResult(second)).toMatchObject({rows:[{record:{policyVersion:"1.0.1"}}],nextCursor:null});
+      const invalid=await client.callTool({name:"get_lifecycle_snapshot_page",arguments:{policyKey:key,collection:"contexts",cursor:page.nextCursor}});
+      expect(invalid.isError).toBe(true);
     } finally {await client.close();await runtime.close();}
   });
 

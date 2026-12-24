@@ -398,6 +398,31 @@ export interface ReferenceLifecycleSnapshot {
   eventChain: ReferenceEventChainVerification;
 }
 
+/** Scoped record pages are not global snapshots or authorization tokens. */
+export const REFERENCE_SNAPSHOT_PAGE_COLLECTIONS = [
+  "policyVersions", "contexts", "episodes", "candidates", "evaluations", "promotions",
+] as const;
+export type ReferenceSnapshotPageCollection = (typeof REFERENCE_SNAPSHOT_PAGE_COLLECTIONS)[number];
+export const REFERENCE_SNAPSHOT_PAGE_LIMITS = Object.freeze({ maxRows:100,maxBytes:2_000_000 });
+export interface ReferenceSnapshotPageCursor {
+  version: "t2k.lifecycle-page.v1";
+  policyId: string;
+  collection: ReferenceSnapshotPageCollection;
+  throughEventSequence: string;
+  afterEventSequence: string;
+}
+export interface ReferenceSnapshotPage {
+  scope: { policyKey:string; policyId:string; collection:ReferenceSnapshotPageCollection };
+  /** Immutable membership cutoff, but row status/fields are read at page time. */
+  consistency: "event-bounded-membership-current-row-values";
+  throughEventSequence: string;
+  readAtEventSequence: string;
+  rows: Array<{ eventSequence:string; record:
+    ReferencePolicyVersionRecord | ReferenceDecisionContextRecord | ReferenceEpisodeRecord |
+    ReferenceLearningCandidateRecord | ReferencePolicyEvaluationRecord | ReferencePolicyPromotionRecord }>;
+  nextCursor: ReferenceSnapshotPageCursor | null;
+}
+
 export interface ReferenceEventChainVerification {
   valid: boolean;
   eventCount: number;
@@ -1393,6 +1418,47 @@ async function loadReconciliationActivation(
     "Reconciliation activation not found."
   );
   return camelizeRow<ReferenceReconciliationActivationRecord>(row);
+}
+
+// Static, parameterized scope queries. Creation events define a membership
+// watermark independent of mutable timestamps/statuses and UUID sort order.
+const pageSpecs = {
+  policyVersions: {
+    table:"reasoning_policy_versions",
+    scope:"SELECT r.id FROM t2k_reference.reasoning_policy_versions r WHERE r.policy_id=$1",
+    event:`((e.object_type='reasoning_policy_version' AND e.event_type='policy_version_proposed' AND e.object_id=r.id)
+      OR (e.object_type='policy_promotion' AND e.event_type IN ('candidate_promoted','candidate_promoted_and_deployed')
+          AND e.payload->>'toPolicyVersionId'=r.id::text))`,
+  },
+  contexts: {
+    table:"decision_contexts",
+    scope:"SELECT r.id FROM t2k_reference.decision_contexts r JOIN t2k_reference.reasoning_policy_versions v ON v.id=r.policy_version_id WHERE v.policy_id=$1",
+    event:"e.object_type='decision_context' AND e.event_type='decision_context_created' AND e.object_id=r.id",
+  },
+  episodes: {
+    table:"decision_episodes",
+    scope:"SELECT r.id FROM t2k_reference.decision_episodes r JOIN t2k_reference.reasoning_policy_versions v ON v.id=r.policy_version_id JOIN t2k_reference.decision_contexts c ON c.id=r.decision_context_id AND c.policy_version_id=r.policy_version_id WHERE v.policy_id=$1",
+    event:"e.object_type='decision_episode' AND e.event_type='decision_episode_opened' AND e.object_id=r.id",
+  },
+  candidates: {
+    table:"learning_candidates",
+    scope:"SELECT r.id FROM t2k_reference.learning_candidates r WHERE r.policy_id=$1",
+    event:"e.object_type='learning_candidate' AND e.event_type='learning_candidate_proposed' AND e.object_id=r.id",
+  },
+  evaluations: {
+    table:"policy_evaluations",
+    scope:"SELECT r.id FROM t2k_reference.policy_evaluations r JOIN t2k_reference.learning_candidates c ON c.id=r.learning_candidate_id WHERE c.policy_id=$1",
+    event:"e.object_type='policy_evaluation' AND e.event_type='policy_replay_computed' AND e.object_id=r.id",
+  },
+  promotions: {
+    table:"policy_promotions",
+    scope:"SELECT r.id FROM t2k_reference.policy_promotions r JOIN t2k_reference.learning_candidates c ON c.id=r.learning_candidate_id WHERE c.policy_id=$1",
+    event:"e.object_type='policy_promotion' AND e.event_type IN ('candidate_promoted','candidate_promoted_and_deployed') AND e.object_id=r.id",
+  },
+} satisfies Record<ReferenceSnapshotPageCollection,{table:string;scope:string;event:string}>;
+
+function validPageSequence(value:unknown): value is string {
+  return typeof value === "string" && /^(0|[1-9]\d{0,18})$/.test(value) && BigInt(value)<=9223372036854775807n;
 }
 
 export class PostgresReferenceLifecycle {
@@ -5044,6 +5110,99 @@ export class PostgresReferenceLifecycle {
     });
   }
 
+  /** Page one policy's record collection. The caller must authorize the
+   * policy scope independently. Continuation is an event-bounded membership
+   * walk, not an as-of historical view of mutable row contents. */
+  async snapshotPage(input:{
+    policyKey:string;
+    collection:ReferenceSnapshotPageCollection;
+    limit?:number;
+    cursor?:ReferenceSnapshotPageCursor;
+  }, limits?:{maxRows:number;maxBytes:number}):Promise<ReferenceSnapshotPage> {
+    const policyKey=requireText(input.policyKey,"policyKey");
+    const collection=input.collection;
+    if (policyKey.length>1024 || typeof collection!=="string" || !Object.hasOwn(pageSpecs,collection)) {
+      throw new ReferenceLifecycleValidationError("A valid policyKey and supported snapshot collection are required.");
+    }
+    const bound = limits ? {...limits} : REFERENCE_SNAPSHOT_PAGE_LIMITS;
+    if (!Number.isSafeInteger(bound.maxRows) || bound.maxRows<1 || bound.maxRows>REFERENCE_SNAPSHOT_PAGE_LIMITS.maxRows ||
+        !Number.isSafeInteger(bound.maxBytes) || bound.maxBytes<1 || bound.maxBytes>REFERENCE_SNAPSHOT_PAGE_LIMITS.maxBytes) {
+      throw new ReferenceLifecycleValidationError("Scoped snapshot limits may only tighten documented defaults.");
+    }
+    const limit=input.limit??Math.min(50,bound.maxRows);
+    if (!Number.isSafeInteger(limit)||limit<1||limit>bound.maxRows) {
+      throw new ReferenceLifecycleValidationError("Snapshot page limit is outside the configured row bound.");
+    }
+    const supplied=input.cursor;
+    let cursor:ReferenceSnapshotPageCursor|undefined;
+    if (supplied!==undefined) {
+      if (!supplied||typeof supplied!=="object"||Array.isArray(supplied)||
+          Object.keys(supplied).sort().join(",")!=="afterEventSequence,collection,policyId,throughEventSequence,version"||
+          supplied.version!=="t2k.lifecycle-page.v1"||supplied.collection!==collection||
+          !validPageSequence(supplied.afterEventSequence)||!validPageSequence(supplied.throughEventSequence)||
+          BigInt(supplied.afterEventSequence)<1n||BigInt(supplied.afterEventSequence)>BigInt(supplied.throughEventSequence)) {
+        throw new ReferenceLifecycleValidationError("Invalid scoped snapshot continuation cursor.");
+      }
+      cursor={...supplied,policyId:requireUuid(supplied.policyId,"cursor policyId")};
+    }
+    const spec=pageSpecs[collection];
+    return this.repeatableRead(async client=>{
+      const policy=await one<{id:string;policy_key:string}>(client,
+        "SELECT id,policy_key FROM t2k_reference.reasoning_policies WHERE policy_key=$1",
+        [policyKey],"Scoped snapshot policy not found.");
+      const head=await client.query<{head:string}>("SELECT COALESCE(MAX(sequence),0)::text AS head FROM t2k_reference.lifecycle_events");
+      const readAtEventSequence=head.rows[0]!.head;
+      const throughEventSequence=cursor?.throughEventSequence??readAtEventSequence;
+      const after=cursor?.afterEventSequence??"0";
+      if (cursor && (cursor.policyId!==policy.id || BigInt(throughEventSequence)>BigInt(readAtEventSequence))) {
+        throw new ReferenceLifecycleValidationError("Snapshot continuation does not belong to this policy or current event history.");
+      }
+      const scoped=`WITH scoped AS (${spec.scope}),
+        creation AS (SELECT r.id, MIN(e.sequence) AS seq, COUNT(e.id) AS n
+          FROM scoped r LEFT JOIN t2k_reference.lifecycle_events e ON (${spec.event}) GROUP BY r.id)`;
+      // Refuse ambiguous/missing creation evidence rather than omit records
+      // that cannot be included consistently in an event-bounded page.
+      const integrity=await client.query<{invalid:boolean;anchor:boolean;duplicate_sequence:boolean}>(scoped+`
+        SELECT EXISTS(SELECT 1 FROM creation WHERE n<>1) AS invalid,
+          ($2::bigint=0 OR EXISTS(SELECT 1 FROM creation WHERE n=1 AND seq=$2::bigint)) AS anchor,
+          EXISTS(SELECT 1 FROM creation WHERE n=1 GROUP BY seq HAVING count(*)>1) AS duplicate_sequence`,[policy.id,after]);
+      if (integrity.rows[0]!.invalid || integrity.rows[0]!.duplicate_sequence) throw new ReferenceLifecycleConflictError(
+        "Scoped snapshot requires exactly one unambiguous persisted creation event per record; incomplete historical evidence cannot be silently omitted.");
+      if (!integrity.rows[0]!.anchor) throw new ReferenceLifecycleValidationError("Snapshot continuation does not anchor a record in this collection.");
+      const pageSql=scoped+`, page AS (
+        SELECT r.*, c.seq::text AS page_event_sequence FROM creation c
+        JOIN t2k_reference.${spec.table} r ON r.id=c.id
+        WHERE c.seq>$2::bigint AND c.seq<=$3::bigint
+        ORDER BY c.seq LIMIT $4
+      )`;
+      const parameters=[policy.id,after,throughEventSequence,limit];
+      // Look ahead on sequence IDs only, never materialize the next row's
+      // content as part of this page's byte budget.
+      const sized=await client.query<{bytes:string;more:boolean}>(pageSql+`
+        SELECT COALESCE((SELECT SUM(octet_length(row_to_json(page)::text)) FROM page),0)::text AS bytes,
+          (SELECT COUNT(*)>$4 FROM (SELECT seq FROM creation WHERE seq>$2::bigint AND seq<=$3::bigint
+              ORDER BY seq LIMIT $5) AS lookahead) AS more`,[...parameters,limit+1]);
+      if (Number(sized.rows[0]!.bytes)>bound.maxBytes) throw new ReferenceLifecycleValidationError(
+        "Scoped snapshot page exceeds the byte bound; retry with a smaller page size. No partial rows returned.");
+      const result=await client.query(pageSql+" SELECT * FROM page ORDER BY page_event_sequence::bigint",parameters);
+      const more=sized.rows[0]!.more;
+      const rows=result.rows.map(({page_event_sequence,...row})=>({
+        eventSequence:String(page_event_sequence),
+        record:camelizeRow<ReferenceSnapshotPage["rows"][number]["record"]>(row),
+      }));
+      const response:ReferenceSnapshotPage={
+        scope:{policyKey:policy.policy_key,policyId:policy.id,collection},
+        consistency:"event-bounded-membership-current-row-values",
+        throughEventSequence,readAtEventSequence,rows,
+        nextCursor:more?{version:"t2k.lifecycle-page.v1",policyId:policy.id,collection,throughEventSequence,
+          afterEventSequence:rows[rows.length-1]!.eventSequence}:null
+      };
+      if (Buffer.byteLength(JSON.stringify(response,null,2),"utf8")>bound.maxBytes) throw new ReferenceLifecycleValidationError(
+        "Scoped snapshot page exceeds the byte bound; retry with a smaller page size. No partial rows returned.");
+      return response;
+    });
+  }
+
   async snapshot(limits?: { maxRows: number; maxBytes: number }): Promise<ReferenceLifecycleSnapshot> {
     const bound = limits ? { ...limits } : undefined;
     if (bound && (!Number.isSafeInteger(bound.maxRows) || bound.maxRows < 1 ||
@@ -5051,7 +5210,7 @@ export class PostgresReferenceLifecycle {
       throw new ReferenceLifecycleValidationError("Snapshot limits must be positive safe integers.");
     }
     const tooLarge = () => new ReferenceLifecycleValidationError(
-      "Lifecycle snapshot exceeds configured row or byte limits; no partial snapshot is returned. Use get_active_policy for a specific decision type or query a dedicated scoped reference database with an authorized application."
+      "Lifecycle snapshot exceeds configured row or byte limits; no partial snapshot is returned. Use get_active_policy for a specific decision type or get_lifecycle_snapshot_page for a specific policy and collection with an authorized application."
     );
     return this.repeatableRead(async (client) => {
       if (bound) {

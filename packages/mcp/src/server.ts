@@ -41,6 +41,7 @@ import {
 import {
   PostgresReferenceLifecycle,
   ReferenceLifecycleError,
+  REFERENCE_SNAPSHOT_PAGE_COLLECTIONS, REFERENCE_SNAPSHOT_PAGE_LIMITS,
   type ReferenceLifecycleActor,
 } from "@t2kai/core/postgres";
 import * as z from "zod/v4";
@@ -79,6 +80,7 @@ const SEMANTIC_TOOL_NAMES = [
 const LIFECYCLE_READ_TOOL_NAMES = [
   "get_active_policy",
   "get_lifecycle_snapshot",
+  "get_lifecycle_snapshot_page",
   "verify_event_chain",
 ] as const;
 
@@ -1081,12 +1083,28 @@ function registerLifecycleReadTools(
     {
       title: "Get T2K lifecycle snapshot",
       description:
-        "Read a complete bounded local lifecycle snapshot. Oversized snapshots fail closed; use get_active_policy for a specific decision type.",
+        "Read a complete bounded local lifecycle snapshot. Oversized snapshots fail closed; use get_active_policy or get_lifecycle_snapshot_page for an explicit scope.",
       outputSchema,
       annotations: readOnlyAnnotations,
     },
     protectedTool(logger, () => lifecycle.snapshot(snapshotLimits)),
   );
+
+  server.registerTool("get_lifecycle_snapshot_page",{
+    title:"Get scoped T2K lifecycle record page",
+    description:"Read a bounded page for one explicit policy and record collection. Continue with nextCursor; membership is event-bounded and row state is current. No global aggregation or authorization is implied.",
+    inputSchema:guardedObjectInputSchema({
+      policyKey:z.string().min(1).max(1024),
+      collection:z.enum(REFERENCE_SNAPSHOT_PAGE_COLLECTIONS),
+      limit:z.number().int().min(1).max(REFERENCE_SNAPSHOT_PAGE_LIMITS.maxRows).optional(),
+      cursor:z.object({version:z.literal("t2k.lifecycle-page.v1"),policyId:z.string().uuid(),
+        collection:z.enum(REFERENCE_SNAPSHOT_PAGE_COLLECTIONS),throughEventSequence:z.string(),afterEventSequence:z.string()}).strict().optional(),
+    }),
+    outputSchema,annotations:readOnlyAnnotations,
+  },protectedTool(logger,(input:Parameters<PostgresReferenceLifecycle["snapshotPage"]>[0])=>lifecycle.snapshotPage(input,{
+    maxRows:Math.min(snapshotLimits.maxRows,REFERENCE_SNAPSHOT_PAGE_LIMITS.maxRows),
+    maxBytes:Math.min(snapshotLimits.maxBytes,REFERENCE_SNAPSHOT_PAGE_LIMITS.maxBytes),
+  })));
 
   server.registerTool(
     "verify_event_chain",
