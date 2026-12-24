@@ -167,7 +167,7 @@ const schemaBranches = [
   `{ ?via (owl:inverseOf|^owl:inverseOf) ?p . ?a ?via ?b .
     BIND(?b AS ?s) BIND(?a AS ?o) BIND("inverse" AS ?rule) }`,
   `{ ?via a owl:SymmetricProperty . ?a ?via ?b .
-    BIND(?b AS ?s) BIND(?via AS ?p) BIND("symmetric" AS ?rule) }`,
+    BIND(?b AS ?s) BIND(?via AS ?p) BIND(?a AS ?o) BIND("symmetric" AS ?rule) }`,
   `{ ?p a owl:TransitiveProperty . ?a ?p ?via . ?via ?p ?b .
     BIND(?a AS ?s) BIND(?b AS ?o) BIND("transitive" AS ?rule) }`,
 ];

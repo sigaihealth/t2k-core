@@ -153,6 +153,20 @@ describe("ordered OWL proof plans", () => {
 });
 
 describe("schema proof verification", () => {
+  it("binds both endpoints of the reversed symmetric assertion", () => {
+    const data = [q(one, type, owl + "SymmetricProperty"), q(x, one, y)];
+    const { query } = compileOwlProofs(data);
+    const branch = query.split("UNION").find(part => part.includes("owl:SymmetricProperty"));
+    expect(branch).toContain("?a ?via ?b .");
+    expect(branch).toContain("BIND(?b AS ?s)");
+    expect(branch).toContain("BIND(?via AS ?p)");
+    expect(branch).toContain("BIND(?a AS ?o)");
+    expect(branch).toContain('BIND("symmetric" AS ?rule)');
+    const reverse = { s: y, p: one, o: x, rule: "symmetric", a: x, b: y, via: one };
+    expect(verifyOwlProofs(data, [reverse])).toBe(true);
+    expect(verifyOwlProofs([...data, q(y, one, x)], [reverse])).toBe(false);
+  });
+
   it("requires explicit witnesses for each rule, including literal domains and non-empty cyclic paths", () => {
     const data = [
       q(x, type, one), q(one, rdfs + "subClassOf", two), q(two, rdfs + "subClassOf", one),
