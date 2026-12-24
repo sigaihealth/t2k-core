@@ -106,7 +106,8 @@ stable tag, record independent acceptance of the **exact public RC artifacts**
 in the intended Studio candidate, including version/integrity/build binding,
 source and graph evidence behavior, tenant/authorization checks, lifecycle
 and job regressions, migration/rollback rehearsal and explicit reviewed
-acceptance. This draft does not establish that acceptance. Do not use a local
+acceptance. Record the verified RC acceptance separately from stable artifact
+publication (see the current release notes). Do not use a local
 tarball or a generic healthy page as a registry-backed host acceptance result.
 
 The reviewed stable source must pass clean Node 20 and 22 CI, the complete

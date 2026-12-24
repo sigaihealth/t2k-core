@@ -243,8 +243,7 @@ persistence or agent writes.
 
 ## Install the Packages
 
-**This source branch prepares the 0.11.0 stable draft; publication and host
-acceptance are pending.** Use the commands below only after the exact stable
+**This source branch prepares the 0.11.0 stable release; stable registry publication and stable host acceptance are pending.** Use the commands below only after the exact stable
 registry artifacts are verified. The independently published RC cohort
 remains separately versioned on `next`; prior stable users can continue
 pinning Core 0.10.0 and MCP 0.5.0. The [stable migration notes](docs/releases/0.11.0.md)
