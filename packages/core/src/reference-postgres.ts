@@ -5,10 +5,13 @@ import { Pool, type PoolClient, type PoolConfig, type QueryResultRow } from "pg"
 import { compareCanonicalStrings } from "./compiler.js";
 import {
   aggregatePolicyRewards,
+  summarizeReferenceRewardEvidence,
   evaluateReferencePolicy,
   evaluateReferenceReplay,
   parseReferencePolicySpecification,
   type PolicyRewardAggregate,
+  type ReferenceRewardEvidenceSummary,
+  type ReferenceRewardEvidenceSample,
   type ReferenceReplayResult,
 } from "./reference-policy.js";
 import {
@@ -394,7 +397,10 @@ export interface ReferenceLifecycleSnapshot {
   candidates: ReferenceLearningCandidateRecord[];
   evaluations: ReferencePolicyEvaluationRecord[];
   promotions: ReferencePolicyPromotionRecord[];
+  /** Legacy diagnostic evaluation-utility aggregates (not observed-reward confidence). */
   rewardAggregates: PolicyRewardAggregate[];
+  /** Versioned descriptive report from recorded compatible assessments. */
+  rewardEvidenceSummaries: ReferenceRewardEvidenceSummary[];
   eventChain: ReferenceEventChainVerification;
 }
 
@@ -5478,7 +5484,9 @@ export class PostgresReferenceLifecycle {
         "SELECT * FROM t2k_reference.policy_promotions ORDER BY created_at"
       );
       const rewardRows = await client.query<{
+        episode_id: string;
         policy_version_id: string;
+        scalar_reward: number | null;
         evaluation_reward: number;
         lifecycle_status: string;
         reward_spec: RewardDimensionSpec[];
@@ -5486,7 +5494,7 @@ export class PostgresReferenceLifecycle {
         observation_set_hash: string;
         observations: RewardObservationBinding[];
       }>(
-        `SELECT episodes.policy_version_id, assessments.evaluation_reward,
+        `SELECT episodes.id AS episode_id, episodes.policy_version_id, assessments.scalar_reward, assessments.evaluation_reward,
                 assessments.lifecycle_status, versions.reward_spec,
                 assessments.reward_spec_hash, assessments.observation_set_hash,
                 ${observationBindingsSql(false)} AS observations
@@ -5494,7 +5502,7 @@ export class PostgresReferenceLifecycle {
          INNER JOIN t2k_reference.reasoning_policy_versions AS versions
            ON versions.id = episodes.policy_version_id
          INNER JOIN LATERAL (
-           SELECT evaluation_reward, lifecycle_status, observation_set_hash,
+           SELECT scalar_reward, evaluation_reward, lifecycle_status, observation_set_hash,
                   reward_spec_hash
            FROM t2k_reference.reward_assessments
            WHERE decision_episode_id = episodes.id
@@ -5513,6 +5521,25 @@ export class PostgresReferenceLifecycle {
         `SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
          FROM t2k_reference.lifecycle_events ORDER BY sequence ASC`
       );
+      const compatibleRewards = rewardRows.rows.filter(row=>compatibleObservationSet(row.reward_spec,row.observations,row));
+      const recordedByEpisode = new Map(compatibleRewards.map(row=>[row.episode_id,row]));
+      const rewardEvidence = episodes.rows.filter(row=>row.lifecycle_status==="closed").map((row):ReferenceRewardEvidenceSample=>{
+        const assessment=recordedByEpisode.get(row.id);
+        if (assessment?.lifecycle_status==="complete" && typeof assessment.scalar_reward==="number" &&
+            Number.isFinite(assessment.scalar_reward) && assessment.scalar_reward>=-1 && assessment.scalar_reward<=1 &&
+            assessment.scalar_reward===assessment.evaluation_reward) {
+          return {policyVersionId:row.policy_version_id,status:"complete",scalarReward:assessment.scalar_reward,evaluationReward:assessment.evaluation_reward};
+        }
+        if (assessment?.lifecycle_status==="guardrail_violation") {
+          // Preserve the recorded categorical breach even if the stored
+          // utility is inconsistent; do not silently substitute a penalty.
+          return {policyVersionId:row.policy_version_id,status:"guardrail_violation",scalarReward:null,
+            evaluationReward:assessment.scalar_reward===null && assessment.evaluation_reward===-1?-1:null};
+        }
+        // Missing, incompatible or malformed assessment is not a zero reward
+        // or proof that no guardrail occurred. Keep it in the denominator.
+        return {policyVersionId:row.policy_version_id,status:"unknown",scalarReward:null,evaluationReward:null};
+      });
       const snapshot = {
         schemaVersion: REFERENCE_LIFECYCLE_SCHEMA_VERSION,
         policies: policies.rows.map((row) =>
@@ -5537,14 +5564,13 @@ export class PostgresReferenceLifecycle {
           camelizeRow<ReferencePolicyPromotionRecord>(row)
         ),
         rewardAggregates: aggregatePolicyRewards(
-          rewardRows.rows
-            .filter((row) => compatibleObservationSet(row.reward_spec, row.observations, row))
-            .map((row) => ({
+          compatibleRewards.map((row) => ({
               policyVersionId: row.policy_version_id,
               scalarReward: row.evaluation_reward,
               guardrailViolation: row.lifecycle_status === "guardrail_violation",
             }))
         ),
+        rewardEvidenceSummaries: summarizeReferenceRewardEvidence(rewardEvidence),
         eventChain: verifyLifecycleEventRows(eventRows.rows),
       };
       if (bound && Buffer.byteLength(JSON.stringify(snapshot,null,2),"utf8") > bound.maxBytes) throw tooLarge();

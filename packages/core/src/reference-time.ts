@@ -5,6 +5,9 @@ const EXPLICIT_TIMESTAMP =
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 function validCalendarDate(date: string) {
+  // Shared database-compatible calendar profile: no year zero (which
+  // PostgreSQL cannot accept as an AD timestamp), no expanded year.
+  if (date.startsWith("0000-")) return false;
   const timestamp = Date.parse(`${date}T00:00:00.000Z`);
   return (
     Number.isFinite(timestamp) &&
@@ -34,7 +37,12 @@ export function parseExplicitTimestamp(value: string) {
   }
 
   const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? timestamp : null;
+  if (!Number.isFinite(timestamp)) return null;
+  // An explicit offset can move a valid lexical date outside the supported
+  // canonical UTC range. Do not emit an expanded/zero UTC year that a later
+  // strict reader or SQL persistence path cannot round-trip.
+  const canonical = new Date(timestamp).toISOString();
+  return /^\d{4}-/.test(canonical) && !canonical.startsWith("0000-") ? timestamp : null;
 }
 
 export function parseDateOnlyUtc(value: string) {

@@ -1,4 +1,5 @@
 import { canonicalJson, compareCanonicalStrings } from "./compiler.js";
+import { REFERENCE_GUARDRAIL_EVALUATION_PENALTY } from "./reference-reward.js";
 import {
   DECISION_LEARNING_MODES,
   type DecisionLearningMode,
@@ -659,4 +660,82 @@ export function aggregatePolicyRewards(
   }).sort((left, right) =>
     compareCanonicalStrings(left.policyVersionId, right.policyVersionId)
   );
+}
+
+/** Versioned reporting contract; does not reinterpret prior persisted v1 replay
+ * receipts or their diagnostic IPS statistics. No inferential confidence
+ * interval is asserted from ordinary logged outcomes. */
+export const REFERENCE_REWARD_REPORT_PROFILE = "t2k.reference-reward-report.v1" as const;
+export interface ReferenceRewardEvidenceSample {
+  policyVersionId: string;
+  status: "complete" | "guardrail_violation" | "unknown";
+  /** Observed scalar outcome. A categorical violation has no scalar reward. */
+  scalarReward: number | null;
+  /** Explicit policy evaluation utility, not an observed reward. */
+  evaluationReward: number | null;
+}
+export interface ReferenceRewardEvidenceSummary {
+  profile: typeof REFERENCE_REWARD_REPORT_PROFILE;
+  policyVersionId: string;
+  episodeCount: number;
+  observedRewardCount: number;
+  guardrailViolationCount: number;
+  unknownOutcomeCount: number;
+  evaluationUtilityCount: number;
+  unknownUtilityCount: number;
+  observedRewardMean: number | null;
+  penalizedEvaluationUtilityMean: number | null;
+  confidenceInterval: null;
+  intervalStatus: "insufficient_observed_samples" | "zero_dispersion" | "sampling_assumptions_unverified";
+  authorization: "not_authorized";
+}
+function intervalStatus(values: number[]): ReferenceRewardEvidenceSummary["intervalStatus"] {
+  if (values.length < 20) return "insufficient_observed_samples";
+  return values.every(value=>value===values[0]) ? "zero_dispersion" : "sampling_assumptions_unverified";
+}
+const safeReportMean = (values:number[]) => values.length ? mean(values) : null;
+function reportNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= -1 && value <= 1;
+}
+export function summarizeReferenceRewardEvidence(samples: ReferenceRewardEvidenceSample[]): ReferenceRewardEvidenceSummary[] {
+  const grouped = new Map<string,ReferenceRewardEvidenceSample[]>();
+  for (const sample of samples) {
+    if (!sample || typeof sample.policyVersionId!=="string" || !sample.policyVersionId.trim() ||
+        (sample.status==="complete" ? !reportNumber(sample.scalarReward) || sample.evaluationReward!==sample.scalarReward
+          : sample.status==="guardrail_violation" ? sample.scalarReward!==null || (sample.evaluationReward!==null && sample.evaluationReward!==REFERENCE_GUARDRAIL_EVALUATION_PENALTY)
+          : sample.status==="unknown" ? sample.scalarReward!==null || sample.evaluationReward!==null : true)) {
+      throw new ReferencePolicyError("Reward reporting requires exact observed, guardrail penalty, or unknown evidence.");
+    }
+    const list=grouped.get(sample.policyVersionId)??[]; list.push(sample); grouped.set(sample.policyVersionId,list);
+  }
+  return Array.from(grouped,([policyVersionId,rows])=>{
+    const observed=rows.filter(row=>row.status==="complete").map(row=>row.scalarReward!);
+    const utility=rows.flatMap(row=>row.evaluationReward===null?[]:[row.evaluationReward]);
+    return {profile:REFERENCE_REWARD_REPORT_PROFILE,policyVersionId,episodeCount:rows.length,observedRewardCount:observed.length,
+      guardrailViolationCount:rows.filter(row=>row.status==="guardrail_violation").length,
+      unknownOutcomeCount:rows.filter(row=>row.status==="unknown").length,
+      evaluationUtilityCount:utility.length,unknownUtilityCount:rows.length-utility.length,
+      observedRewardMean:safeReportMean(observed),penalizedEvaluationUtilityMean:safeReportMean(utility),
+      confidenceInterval:null,intervalStatus:intervalStatus(observed),authorization:"not_authorized" as const};
+  }).sort((a,b)=>compareCanonicalStrings(a.policyVersionId,b.policyVersionId));
+}
+/** Make v1 IPS placeholders and categorical failures explicit for display.
+ * A nonmatching action contributes a mathematical zero, not an observed
+ * outcome. A matched violation never counts as a normal observed reward. */
+export function summarizeReferenceReplayEvidence(replay: ReferenceReplayResult) {
+  if (!Array.isArray(replay.episodeResults)||replay.episodeResults.length!==replay.sampleSize||replay.sampleSize<1) {
+    throw new ReferencePolicyError("Replay reporting requires exact episode evidence.");
+  }
+  function side(action:"candidateAction"|"baselineAction") {
+    const matched = replay.episodeResults.filter(row=>row[action]===row.loggedAction);
+    const observed = matched.filter(row=>!row.guardrailViolation).map(row=>row.scalarReward);
+    if (matched.some(row=>typeof row.guardrailViolation!=="boolean"||!reportNumber(row.scalarReward))) {
+      throw new ReferencePolicyError("Replay reporting requires explicit guardrail and finite logged reward evidence.");
+    }
+    return { matchedEpisodeCount:matched.length,unmatchedZeroPlaceholderCount:replay.sampleSize-matched.length,
+      observedRewardCount:observed.length,matchedGuardrailViolationCount:matched.filter(row=>row.guardrailViolation).length,
+      observedMatchedRewardMean:safeReportMean(observed),confidenceInterval:null,intervalStatus:intervalStatus(observed) };
+  }
+  return {profile:REFERENCE_REWARD_REPORT_PROFILE,sampleSize:replay.sampleSize,candidate:side("candidateAction"),
+    baseline:side("baselineAction"),authorization:"not_authorized" as const};
 }

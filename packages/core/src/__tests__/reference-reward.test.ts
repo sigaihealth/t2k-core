@@ -77,6 +77,22 @@ describe("reference reward evaluation", () => {
     });
   });
 
+  it("keeps an out-of-range guardrail categorical even if normalized score underflows to zero", () => {
+    const range={...completionRate,direction:"range" as const,guardrail:true,minimum:0,maximum:Number.MAX_VALUE,baselineMethod:"none" as const};
+    const result=evaluateReferenceReward({rewardSpec:[range],observations:[{
+      measureRef:range.measureRef,observedValue:-Number.MIN_VALUE,baselineValue:null,observationWindow:"7d",observedAt:"2026-07-18T00:00:00Z"
+    }]});
+    expect(Math.abs(result.dimensions[0]!.score!)).toBe(0);
+    expect(result.dimensions[0]?.guardrailViolated).toBe(true);
+    expect(result.lifecycleStatus).toBe("guardrail_violation");
+    expect(result.scalarReward).toBeNull();
+    expect(result.evaluationReward).toBe(-1);
+  });
+  it("rejects overflow rather than returning complete non-finite reward",()=>{
+    const aggregated={...completionRate,aggregation:"sum" as const};
+    const observation={measureRef:aggregated.measureRef,observedValue:Number.MAX_VALUE,baselineValue:1,observationWindow:"7d",observedAt:"2026-07-18T00:00:00Z"};
+    expect(()=>evaluateReferenceReward({rewardSpec:[aggregated],observations:[observation,{...observation,observedAt:"2026-07-19T00:00:00Z"}]})).toThrow(/non-finite aggregated/);
+  });
   it("blocks scalarization when a guardrail fails", () => {
     const result = evaluateReferenceReward({
       rewardSpec: [

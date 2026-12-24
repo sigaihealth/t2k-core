@@ -1419,12 +1419,12 @@ describe("source integration", () => {
     ).toBe(false);
   });
 
-  it("rejects invalid calendar dates instead of mapping them verbatim", () => {
+  it.each(["2026-02-30","2025-02-29","0000-01-01","0001-01-01T00:00:00+00:01","9999-12-31T23:59:59-00:01"])("rejects invalid calendar dates instead of mapping them verbatim: %s", (eligibilityDate) => {
     const result = executeSourceMapping({
       mapping: sourceMapping,
       envelope: envelope({
         ...sourcePayload,
-        eligibilityDate: "2026-02-30",
+        eligibilityDate,
       }),
     });
 

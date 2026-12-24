@@ -1033,7 +1033,9 @@ export interface DecisionLearningSnapshot {
   candidates: LearningCandidateRecord[];
   evaluations: PolicyEvaluationRecord[];
   promotions: PolicyPromotionRecord[];
+  /** Legacy diagnostic evaluation-utility aggregates; not observed reward confidence. */
   rewardAggregates: import("./reference-policy.js").PolicyRewardAggregate[];
+  rewardEvidenceSummaries: import("./reference-policy.js").ReferenceRewardEvidenceSummary[];
 }
 
 export interface KnowledgePublicationItemInput {
