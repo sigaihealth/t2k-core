@@ -1,6 +1,6 @@
 # Build and Test a Governed Integration Hub with T2K Core
 
-> The 0.6.0 MCP and 0.7.0 scaffold commands below use the verified stable cohort with Core 0.11.0. The next replay v2 candidate is separately versioned and requires registry verification.
+> The commands below use MCP 0.7.0 and create-t2k 0.8.0. Both pin Core 0.12.0.
 
 This tutorial offers two runnable paths. The generated profile is the smallest
 way to inspect a complete evidence packet. The repository demo adds a browser
@@ -46,7 +46,7 @@ of being flattened into a monolithic record.
 Node.js 20.10 or newer is required.
 
 ```bash
-npx create-t2k@0.7.0 my-integration-hub --profile integration-hub
+npx create-t2k@0.8.0 my-integration-hub --profile integration-hub
 cd my-integration-hub
 npm start
 ```
@@ -178,7 +178,7 @@ Pin the database-free MCP server in a local host:
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.6.0"]
+      "args": ["-y", "@t2kai/mcp@0.7.0"]
     }
   }
 }

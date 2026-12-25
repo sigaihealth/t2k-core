@@ -9,6 +9,36 @@ const releasePrefixes = new Map([
   ["create-t2k", "create-t2k-v"],
 ]);
 
+// Publishing moves one npm tag. The other one keeps the version named here:
+// latest for a candidate, next for a stable release.
+const preservedDistTags = new Map([
+  ["@t2kai/core@0.11.0-rc.2", "0.10.0"],
+  ["@t2kai/core@0.11.0", "0.11.0-rc.2"],
+  ["@t2kai/core@0.12.0-rc.1", "0.11.0"],
+  ["@t2kai/core@0.12.0-rc.2", "0.11.0"],
+  ["@t2kai/core@0.12.0-rc.3", "0.11.0"],
+  ["@t2kai/core@0.12.0", "0.12.0-rc.3"],
+  ["@t2kai/mcp@0.6.0-rc.1", "0.5.0"],
+  ["@t2kai/mcp@0.6.0", "0.6.0-rc.1"],
+  ["@t2kai/mcp@0.7.0-rc.1", "0.6.0"],
+  ["@t2kai/mcp@0.7.0-rc.2", "0.6.0"],
+  ["@t2kai/mcp@0.7.0-rc.3", "0.6.0"],
+  ["@t2kai/mcp@0.7.0", "0.7.0-rc.3"],
+  ["create-t2k@0.7.0-rc.1", "0.6.0"],
+  ["create-t2k@0.7.0", "0.7.0-rc.1"],
+  ["create-t2k@0.8.0-rc.1", "0.7.0"],
+  ["create-t2k@0.8.0-rc.2", "0.7.0"],
+  ["create-t2k@0.8.0-rc.3", "0.7.0"],
+  ["create-t2k@0.8.0", "0.8.0-rc.3"],
+]);
+
+/** The version that npm's other tag keeps when this release is published. */
+export function preservedDistTag(packageName, version) {
+  const preserved = preservedDistTags.get(`${packageName}@${version}`);
+  if (!preserved) throw new Error(`Record which npm tag ${packageName}@${version} leaves unchanged.`);
+  return preserved;
+}
+
 /** Reject ambiguous versions and mismatched tags before choosing any npm channel. */
 export function selectReleaseChannel({ packageName, version, tag }) {
   const prefix = releasePrefixes.get(packageName);

@@ -39,15 +39,42 @@ performed separately by the mandatory API step after the tag is pushed.
 
 ## Release channels and dependency order
 
-### Reference replay v2 candidate
+### Coordinated 0.12 release
 
-The coordinated candidate is Core 0.12.0-rc.3, MCP 0.7.0-rc.3 and
-create-t2k 0.8.0-rc.3. See [candidate notes](releases/0.12.0-rc.3.md).
-Publish only to next after protected main and release preconditions; keep the
-already verified stable cohort 0.11.0 / 0.6.0 / 0.7.0 on latest. Verify Core
-first with the exact signed release commit, then each downstream package with
-the registry-only verifier. No existing tag is moved, no historic receipt is
-rewritten, and no host runtime is activated by the package release.
+| Stage | Core | MCP | create-t2k | npm tag |
+| --- | --- | --- | --- | --- |
+| Candidate | 0.12.0-rc.3 | 0.7.0-rc.3 | 0.8.0-rc.3 | next |
+| Stable | 0.12.0 | 0.7.0 | 0.8.0 | latest |
+
+The [release notes](releases/0.12.0.md) record the independently verified
+registry candidate, the hosted synthetic upgrade/revalidation/rollback
+rehearsal and the successful Studio deployment on December 25, 2026.
+The candidate acceptance gate is satisfied for that exact artifact. Stable
+publication still requires the protected main and signed-tag checks below;
+stable Studio acceptance is separate because the package version is part of
+the execution identity. Do not skip candidate acceptance or infer it from
+a successful package build.
+
+1. Merge to protected `main` with green CI on Node 20 and 22 and PostgreSQL 16.
+2. Push the signed tag `core-v0.12.0`. When its workflow is done, verify the
+   package from the registry:
+
+   ```bash
+   node scripts/verify-published-cohort.mjs --channel latest \
+     --core 0.12.0 --core-commit <release-commit>
+   ```
+
+3. Push the signed tag `mcp-v0.7.0`, and verify again with
+   `--mcp 0.7.0 --mcp-commit <release-commit>` added.
+4. Push the signed tag `create-t2k-v0.8.0`, and verify again with
+   `--scaffold 0.8.0 --scaffold-commit <release-commit>` added.
+5. Accept the stable version in Studio with its own receipt, build check and
+   function evaluations.
+
+The candidates stay on `next`. No existing tag is moved and no historic receipt
+is rewritten. Publishing a package activates nothing in a host.
+
+### Channels
 
 `scripts/release-channel.mjs` reads the package name/version and requires the
 exact pushed tag. Canonical stable SemVer publishes with explicit `--tag latest`;
@@ -108,7 +135,7 @@ stable or uses the `latest` channel; do not move existing release tags.
 
 See [historical candidate upgrade and migration notes](releases/0.11.0-rc.2.md).
 
-### Coordinated 0.11 stable draft gate
+### Coordinated 0.11 stable gate
 
 The published RC cohort remains separately versioned and verified; preparation
 of stable version identities is not approval to publish. Before creating any
@@ -141,7 +168,7 @@ and expected signed release commit using `--mcp 0.6.0 --mcp-commit ...` and
 previous immutable versions remain available; never rewrite historical
 receipts. Stable package acceptance in a host is separately required after
 publication, because version/build identity changes even if semantic source
-code is unchanged. See the [stable draft notes](releases/0.11.0.md).
+code is unchanged. See the [release notes](releases/0.11.0.md).
 
 
 Core 0.10.0 adds the optional OWL lineage module. Publish only `core-v0.10.0`.

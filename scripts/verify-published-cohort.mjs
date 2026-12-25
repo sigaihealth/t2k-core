@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { preservedDistTag } from "./release-channel.mjs";
 
 const args = process.argv.slice(2);
 const target = Object.create(null);
@@ -18,9 +19,7 @@ const releaseVersion = /^\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$/;
 const sha = /^[a-f0-9]{40}$/;
 assert.ok(["next","latest"].includes(target.channel), "Specify --channel next or latest.");
 const packages = [
-  { key:"core", name:"@t2kai/core", latestBefore:"0.10.0", coordinatedStable:"0.11.0", coordinatedRc:"0.11.0-rc.2", replayRc:"0.12.0-rc.1", replayRc2:"0.12.0-rc.2", replayRc3:"0.12.0-rc.3" },
-  { key:"mcp", name:"@t2kai/mcp", latestBefore:"0.5.0", coordinatedStable:"0.6.0", coordinatedRc:"0.6.0-rc.1", replayRc:"0.7.0-rc.1", replayRc2:"0.7.0-rc.2", replayRc3:"0.7.0-rc.3" },
-  { key:"scaffold", name:"create-t2k", latestBefore:"0.6.0", coordinatedStable:"0.7.0", coordinatedRc:"0.7.0-rc.1", replayRc:"0.8.0-rc.1", replayRc2:"0.8.0-rc.2", replayRc3:"0.8.0-rc.3" }
+  { key:"core", name:"@t2kai/core" }, { key:"mcp", name:"@t2kai/mcp" }, { key:"scaffold", name:"create-t2k" }
 ].filter(p => target[p.key]);
 assert.equal(packages[0]?.key,"core","Core must be verified first.");
 for (const p of packages) {
@@ -50,11 +49,8 @@ try {
     assert.equal(metadata.dist?.attestations?.provenance?.predicateType,"https://slsa.dev/provenance/v1");
     assert.equal(new URL(metadata.dist.attestations.url).origin,"https://registry.npmjs.org");
     assert.equal(tags[target.channel],p.version,"Expected package channel does not point to the exact version.");
-    if(target.channel==="next") {
-      assert.ok([p.coordinatedRc,p.replayRc,p.replayRc2,p.replayRc3].includes(p.version),"Unknown prerelease preservation contract.");
-      assert.equal(tags.latest,[p.replayRc,p.replayRc2,p.replayRc3].includes(p.version)?p.coordinatedStable:p.latestBefore,"Prerelease unexpectedly changed stable latest.");
-    }
-    if(target.channel==="latest"&&p.version===p.coordinatedStable)assert.equal(tags.next,p.coordinatedRc,"Stable publication unexpectedly changed the coordinated RC next tag.");
+    const other=target.channel==="next"?"latest":"next";
+    assert.equal(tags[other],preservedDistTag(p.name,p.version),`Publication unexpectedly changed the ${other} tag.`);
     if(p.key==="mcp") assert.equal(metadata.dependencies?.["@t2kai/core"],target.core,"MCP registry dependency is not exact Core candidate.");
     print("registry",{package:p.name,version:p.version,gitHead:p.commit,integrity:metadata.dist.integrity,provenance:metadata.dist.attestations.url,tags});
   }
@@ -83,7 +79,7 @@ try {
   const coreSmoke=path.join(install,"core-smoke.mjs");
   fs.writeFileSync(coreSmoke,`import assert from "node:assert/strict"; import {evaluateReferencePolicy} from "@t2kai/core"; assert.equal(evaluateReferencePolicy({referencePolicy:{rules:[],defaultAction:"hold",evaluation:{minimumEpisodes:20}}},{}),"hold");`);
   node([coreSmoke],install);
-  if (["0.12.0-rc.1", "0.12.0-rc.2", "0.12.0-rc.3"].includes(target.core)) {
+  if (!target.core.startsWith("0.11.")) {
     const replaySmoke=path.join(install,"replay-v2-smoke.mjs");
     fs.writeFileSync(replaySmoke,`import assert from "node:assert/strict";
 import {createRequire} from "node:module";

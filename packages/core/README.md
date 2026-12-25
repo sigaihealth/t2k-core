@@ -27,14 +27,20 @@ The package uses Ajv for exact schema execution and `pg` for the optional local
 lifecycle. Node.js 20.10 or newer is required. The compiler and Postgres
 subpaths are server-side modules.
 
-Source mapping, canonical reconciliation, entity resolution, purpose-access,
-and persisted reconciliation-review APIs remain available in this
-`@t2kai/core@0.12.0-rc.3` candidate (not yet published or accepted by hosted Studio). The verified stable package is 0.11.0. This candidate adds the non-authorizing, versioned `@t2kai/core/reference-replay-v2` API; the v1 evaluator and historical receipts are unchanged.
+New in 0.12.0:
 
-Additions from the coordinated RC: `@t2kai/core/answer`, `@t2kai/core/composite-answer` and
+- Replay needs the logged chance of a changed action. Without it the result is
+  `needs_review`.
+- A graph function can require a link.
+- `@t2kai/core/reference-replay-v2` binds a replay result to its evidence.
+
+Read the [upgrade notes](../../docs/releases/0.12.0.md) before you replay stored
+evaluations or run accepted graph functions on this version.
+
+`@t2kai/core/answer`, `@t2kai/core/composite-answer` and
 `@t2kai/core/shadow-review` provide bounded, read-only receipt replay and
 offline candidate review. They neither authenticate source claims nor authorize
-a decision or activate a policy. See the repository stable draft release and migration notes.
+a decision or activate a policy.
 
 Dependency resolution chooses one version per ontology namespace and deterministically backtracks across compatible required ranges, up to 20,000 search states and depth 256; an exhausted search fails closed.
 
@@ -129,7 +135,7 @@ and stale or conflicting evidence return `needs_review`, unless a later step
 drops the row; even completed results carry `authorization: "not_authorized"`.
 An entity without a link drops out of the answer, unless the `traverse` step
 says `required: true`. A missing link then returns `needs_review` too. See
-[required links](../../docs/GRAPH_FUNCTIONS.md#required-links-unreleased).
+[required links](../../docs/GRAPH_FUNCTIONS.md#required-links-core-0120).
 
 Core 0.6.0 adds an experimental `distinct` operator for
 counting or summing each exact entity id once across multiple paths. It retains
@@ -589,6 +595,15 @@ method-specific source, human-review, comparison, experiment, previous-state,
 or control reference declared by the reward contract. The default remains
 `legacy` so existing stored observations can be assessed during migration.
 
+### Strict reference replay v2 (experimental)
+
+`@t2kai/core/reference-replay-v2` computes the same replay and returns a receipt
+that can be checked again. The [contract](../../docs/releases/reference-replay-v2-proposal.md)
+binds the exact ordered evidence, thresholds that baseline and candidate share,
+the reviewed baseline, and the package identity that the caller states. The
+receipt says whether the result may go to review. It never authorizes a policy,
+and a legacy diagnostic is never eligible.
+
 ## Persist the Governed Lifecycle
 
 The `@t2kai/core/postgres` subpath owns the `t2k_reference` schema in a database
@@ -857,12 +872,3 @@ persistence.
 ## License
 
 Apache-2.0. Contributions require DCO sign-off in the public repository.
-
-### Proposed strict reference replay v2 (unreleased source proposal)
-
-The [versioned review-only contract](../../docs/releases/reference-replay-v2-proposal.md)
-binds exact ordered replay evidence, equal baseline-owned thresholds, a
-reviewed baseline commitment and caller-declared package identity to a
-recomputable numeric result. Legacy diagnostics never confer eligibility.
-It leaves stable v1 evaluator and receipt semantics unchanged; do not use
-this source proposal as a published registry artifact or activation approval.

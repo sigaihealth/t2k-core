@@ -1,5 +1,8 @@
 # Reference replay v2: additive protected-review proposal
 
+> This contract ships in Core 0.12.0 as an experimental API. The text below is
+> the proposal as it was reviewed, before that release.
+
 **Not a release.** This proposal starts from official stable Core 0.11.0
 source 88e554c98ccb07f65fb1aaa72c59fb1592277e4e, published executable build
 e06c9d1d787f20637b7096940b4636f819a273d6eba7fdc7d8541f3dbbed5a59.

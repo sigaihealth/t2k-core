@@ -24,12 +24,28 @@ The compatibility path is explicit so existing projects can migrate without
 making the public schema lenient. Its future removal would require a major
 package release and migration notice.
 
-## Core 0.11.0 (stable release draft, not yet published)
+## Core 0.12.0
+
+The ontology-pack v1 specification, the import paths, the v1 result shapes and
+the reference database schema (version 3) are unchanged. Two results change:
+
+- Replay returns `needs_review` where a changed action has no logged chance
+  below 1. It could pass or fail before. See the
+  [migration notes](docs/releases/replay-logged-chance.md).
+- A version range that the compiler cannot read is reported as
+  `unsupported_version_range`, no longer as `missing_dependency` or
+  `missing_optional_dependency`.
+
+`required: true` on a graph traversal is optional. Functions without it keep
+their hashes and results; older Core versions reject the field. The strict
+replay format `t2k.reference-replay.v2` is a separate, experimental contract.
+
+## Core 0.11.0
 
 The ontology-pack v1 specification and existing import paths are preserved.
 The new answer, composite and shadow-review wire formats are separately
 versioned, opt-in experimental contracts, not replacements for prior
 application-specific proofs. Keep historical receipts and exact executable
 identities; a candidate cannot authorize, promote, or roll back anything by
-replaying a receipt. The [stable draft migration plan](docs/releases/0.11.0.md) defines the
-exact stable pins and pending host gates; the [historical RC notes](docs/releases/0.11.0-rc.2.md) remain unchanged.
+replaying a receipt. The [migration plan](docs/releases/0.11.0.md) defines the
+exact stable pins and host gates; the [historical RC notes](docs/releases/0.11.0-rc.2.md) remain unchanged.
