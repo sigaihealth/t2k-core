@@ -46,12 +46,14 @@ performed separately by the mandatory API step after the tag is pushed.
 | Candidate | 0.12.0-rc.3 | 0.7.0-rc.3 | 0.8.0-rc.3 | next |
 | Stable | 0.12.0 | 0.7.0 | 0.8.0 | latest |
 
-The [release notes](releases/0.12.0.md) say what was accepted and what was not.
-The candidate was tested in Studio but not deployed there, so step 3 of the
-[acceptance](#candidate-acceptance-and-stable-promotion) is open. Decide before
-the first stable tag: do it with the candidate, or accept stable 0.12.0 in the
-hosted Studio once it is published. The second way needs one acceptance instead
-of two.
+The [release notes](releases/0.12.0.md) record the independently verified
+registry candidate, the hosted synthetic upgrade/revalidation/rollback
+rehearsal and the successful Studio deployment on December 25, 2026.
+The candidate acceptance gate is satisfied for that exact artifact. Stable
+publication still requires the protected main and signed-tag checks below;
+stable Studio acceptance is separate because the package version is part of
+the execution identity. Do not skip candidate acceptance or infer it from
+a successful package build.
 
 1. Merge to protected `main` with green CI on Node 20 and 22 and PostgreSQL 16.
 2. Push the signed tag `core-v0.12.0`. When its workflow is done, verify the
