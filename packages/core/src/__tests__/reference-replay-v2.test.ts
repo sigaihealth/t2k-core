@@ -10,7 +10,7 @@ import {semanticHash} from "../compiler.js";
 const engine={packageName:"@t2kai/core" as const,version:"0.11.0-rc.2",buildHash:"a".repeat(64)};
 const floor:ReferenceReplayV2Gate={...REFERENCE_REPLAY_V2_FLOOR};
 const policy=(action:string,evaluation:ReferenceReplayV2Gate=floor):JsonObject=>({referencePolicy:{rules:[],defaultAction:action,evaluation:{...evaluation}}});
-const episodes=(n=20):ReferenceReplayEpisode[]=>Array.from({length:n},(_,i)=>({episodeId:"fixture-"+i,state:{pressure:.8},loggedAction:i%2?"new":"old",scalarReward:i%2?1:-1,learningMode:"supervised_feedback",behaviorProbability:null,guardrailViolation:false}));
+const episodes=(n=20):ReferenceReplayEpisode[]=>Array.from({length:n},(_,i)=>({episodeId:"fixture-"+i,state:{pressure:.8},loggedAction:i%2?"new":"old",scalarReward:i%2?1:-1,learningMode:"supervised_feedback",behaviorProbability:.5,guardrailViolation:false}));
 function contract({mode="strict",baseline=policy("old"),candidate=policy("new"),selected=episodes(),review=true}:{mode?:ReferenceReplayV2Mode;baseline?:JsonObject;candidate?:JsonObject;selected?:ReferenceReplayEpisode[];review?:boolean}={}):ReferenceReplayV2Input{
  const args={baselineSpecification:baseline,candidateSpecification:candidate,episodes:selected};
  const hashes=hashReferenceReplayV2Inputs(args);
@@ -39,6 +39,14 @@ describe("strict v2 reference replay contract",()=>{
   expect(x.hashes.selectedEvidenceHash).toBe(semanticHash({format:REFERENCE_REPLAY_V2_FORMAT,kind:"ordered-selected-evidence",value:x.episodes}));
   expect(verifyReferenceReplayV2Result(x,{...r,eligibleForReview:false})).toBe(false);
   expect(verifyReferenceReplayV2Result({...x,mode:"legacy_diagnostic"},r)).toBe(false);
+ });
+ it("is not eligible for review when a changed action has no logged chance",()=>{
+  for(const behaviorProbability of [null,1]){
+   const x=contract({selected:episodes().map(e=>({...e,behaviorProbability}))}),r=evaluateReferenceReplayV2(x);
+   expect(r).toMatchObject({numericalVerdict:"needs_review",eligibleForReview:false,reasonCodes:["strict_contract_validated","numerical_needs_review"]});
+   expect(r.replay.improvementConfidenceLower).toBeGreaterThan(floor.minimumImprovement);
+   expect(verifyReferenceReplayV2Result(x,r)).toBe(true);
+  }
  });
  it("higher reviewed baseline gate is respected and threshold equality never passes",()=>{
   const higher={...floor,minimumEpisodes:21,minimumImprovement:.05,confidenceZ:2.1,minimumCoverage:.4};

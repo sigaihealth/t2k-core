@@ -181,7 +181,10 @@ export function compileGraphFunction(input: {
       const previous = stepTypes.get(step.from);
       requireCondition(previous, "unknown_step", "A step must reference a preceding step.");
       if (step.op === "traverse") {
-        object(step, ["id", "op", "from", "source", "relation", "direction", "as"]);
+        object(step, ["id", "op", "from", "source", "relation", "direction", "as"], ["required"]);
+        // Only true is accepted, so that a function without the requirement has one form and one hash.
+        requireCondition(!Object.hasOwn(step, "required") || step.required === true,
+          "invalid_contract", "required must be true or absent.");
         identifier(step.source, "Traversal source");
         identifier(step.as, "Traversal alias");
         identifier(step.relation, "Relation reference");

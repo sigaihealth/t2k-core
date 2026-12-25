@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { pathToFileURL, fileURLToPath } from "node:url";
+import { withLoggedChanceRule } from "./logged-chance-rule.mjs";
 import { reasoningBuildManifest, verifyReasoningBuild } from "../packages/core/scripts/reasoning-build.mjs";
 import { semanticHash } from "../packages/core/dist/compiler.js";
 import { evaluateReferenceReplay } from "../packages/core/dist/reference-policy.js";
@@ -44,8 +45,8 @@ for(const c of fixture.cases){
   assert.equal(semanticHash(c.studioEvidence),c.evidenceHash);
   assert.deepEqual(c.input.episodes,c.studioEvidence.episodes);
   assert.deepEqual(c.input.baselineSpecification,c.studioEvidence.baselineSpecification);
-  const exactStable=stableReplay(c.input);
-  assert.deepEqual(evaluateReferenceReplay(c.input),exactStable,"published stable v1 changed");
+  const published=stableReplay(c.input),exactStable=withLoggedChanceRule(published,c.input.episodes);
+  assert.deepEqual(evaluateReferenceReplay(c.input),exactStable,"published stable v1 changed beyond the logged-chance rule");
   const strict=envelope(c.input,c.reviewArtifactHash);
   if(c.label==="legacy-four"){
     assert.equal(c.studioResult.status,"passed");
@@ -59,10 +60,11 @@ for(const c of fixture.cases){
   }
   const r=evaluateReferenceReplayV2(strict);
   assert.deepEqual(r.replay,exactStable);
-  for(const field of fields)assert.deepEqual(r.replay[field],c.studioResult[field],c.label+" projection: "+field);
+  const studioResult=withLoggedChanceRule(c.studioResult,c.input.episodes);
+  for(const field of fields)assert.deepEqual(r.replay[field],studioResult[field],c.label+" projection: "+field);
   assert(verifyReferenceReplayV2Result(strict,r,anchor(r)));
   assert.equal(r.authorization,"not_authorized");
-  assert.equal(r.eligibleForReview,c.label==="committed-strict");
+  assert.equal(r.eligibleForReview,c.label==="committed-strict"&&exactStable===published);
   assert.equal(verifyReferenceReplayV2Result(strict,r,{...anchor(r),engineIdentity:{...engineIdentity,version:"0.11.0-rc.2"}}),false);
   assert.equal(verifyReferenceReplayV2Result(strict,{...r,eligibleForReview:!r.eligibleForReview},anchor(r)),false);
   assert.throws(()=>evaluateReferenceReplayV2({...strict,episodes:[...strict.episodes].reverse()}),e=>e.code==="evidence_hash_mismatch");

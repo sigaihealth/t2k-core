@@ -6,7 +6,7 @@ reconcile supplied evidence, propose reversible entity links, evaluate
 purpose-limited access and policies, and optionally inspect or write a local
 governed lifecycle.
 
-Node.js 20.10 or newer is required. This candidate pins Core 0.12.0-rc.2 exactly. The 0.6.0 commands below use the verified stable MCP with Core 0.11.0. Use candidate MCP 0.7.0-rc.2 only after separate registry verification. Hosted Studio candidate acceptance is not established.
+Node.js 20.10 or newer is required. This candidate pins Core 0.12.0-rc.3 exactly. The 0.6.0 commands below use the verified stable MCP with Core 0.11.0. Use candidate MCP 0.7.0-rc.3 only after separate registry verification. Hosted Studio candidate acceptance is not established.
 
 ## Start in the Safe Default Mode
 

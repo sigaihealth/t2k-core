@@ -14,7 +14,8 @@ The proposed entrypoint is **@t2kai/core/reference-replay-v2**, also
 root-exported, with the shape-only schema
 **@t2kai/core/schema/t2k-reference-replay.v2.json**. Existing
 evaluateReferenceReplay, v1 source, schemas and lifecycle/receipt readers
-retain their exact stable semantics.
+retain their exact stable semantics. The later
+[logged-chance correction](replay-logged-chance.md) changes v1, and v2 with it.
 
 ## Baseline-owned strict contract
 
@@ -126,6 +127,12 @@ rejections, and preserves these three known v1 differences:
 | Strict below-floor baseline | rejects / needs_review | baseline_below_floor |
 | Explicit grandfathered baseline | historical passed / needs_review | baseline_below_floor |
 
+After the [logged-chance correction](replay-logged-chance.md), Core itself holds
+back three of the 17 cases, which log no chance: supported 20, adverse candidate
+and threshold equality are `needs_review`. Seven more cases only gain the
+warning. The script names the three and checks that every other verdict, every
+number and every case with logged chances still equal published 0.11.0.
+
 Legacy diagnostic reproduces the actual Core v1 result, never authority.
 Additional unit tests include exact threshold boundary, changed support,
 duplicate/conflicting IDs, missing/invalid propensity, stale hashes, review
@@ -150,6 +157,10 @@ retrospective manifest). Do not read a real graph or export actual state:
 | Waived observed guardrail violation (20) | failed | failed; exact common fields |
 | Waived missing observation | rejected before replay | not invoked |
 | Grandfathered four-episode legacy | historical passed | baseline_below_floor; separate legacy diagnostic needs_review |
+
+The table shows evidence as Studio recorded it before the
+[logged-chance correction](replay-logged-chance.md). The committed holdout logs
+no chances, so Core now gives `needs_review` for it and no eligibility.
 
 The harness verifies existing Studio numeric hashes and recomputed private
 diagnostic sidecar binding. The sidecar remains hash_binding_only,
@@ -185,6 +196,9 @@ This numeric envelope is not a replacement for that source-level contract.
   purely numeric, synthetic-tested proposal.
 
 ## Local verification evidence
+
+Recorded before the logged-chance correction, which changes reference-policy.ts
+and reference-postgres.ts.
 
 - Existing reference-policy.ts source SHA-256 is unchanged from 88e554c:
   ecef62b87e4ef876dc99efa1b74a52544f2cf1920e5299e9e7a6dc69b5c26d16.

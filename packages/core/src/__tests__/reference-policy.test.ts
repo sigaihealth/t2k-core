@@ -4,6 +4,7 @@ import {
   aggregatePolicyRewards,
   evaluateReferencePolicy,
   evaluateReferenceReplay,
+  type ReferenceReplayEpisode,
 } from "../reference-policy.js";
 
 const baseline = {
@@ -322,7 +323,7 @@ describe("reference policy", () => {
       ...Array.from({length:6},(_,i)=>({pressure:0.72+i*0.01,loggedAction:"rebalance_route",scalarReward:0.4})),
       ...Array.from({length:4},(_,i)=>({pressure:0.21+i*0.03,loggedAction:"hold",scalarReward:0})),
     ].map((e,i)=>({episodeId:"held-"+i,state:{pressure:e.pressure},loggedAction:e.loggedAction,
-      scalarReward:e.scalarReward,learningMode:"supervised_feedback" as const,behaviorProbability:null,guardrailViolation:false}));
+      scalarReward:e.scalarReward,learningMode:"supervised_feedback" as const,behaviorProbability:.5,guardrailViolation:false}));
     const run = (action:string) => evaluateReferenceReplay({candidateSpecification:policy(action),baselineSpecification:policy("authorize_overtime"),episodes});
     const cold = run("unobserved_action");
     expect(cold.candidate.coverage).toBe(0.2); // all matches are unchanged holds
@@ -357,7 +358,7 @@ describe("reference policy", () => {
     const policy=(action:string)=>({referencePolicy:{rules:[],defaultAction:action,evaluation}});
     const episodes=Array.from({length:sampleSize},(_,i)=>({
       episodeId:"sample-floor:"+i,state:{},loggedAction:i%2?"new":"old",scalarReward:i%2?1:-1,
-      behaviorProbability:null,learningMode:"supervised_feedback" as const,guardrailViolation:false,
+      behaviorProbability:.5,learningMode:"supervised_feedback" as const,guardrailViolation:false,
     }));
     const replay=evaluateReferenceReplay({baselineSpecification:policy("old"),candidateSpecification:policy("new"),episodes});
     expect(replay.minimumEpisodes).toBe(4); // preserve declared diagnostic threshold
@@ -372,11 +373,72 @@ describe("reference policy", () => {
     const b={referencePolicy:{rules:[{all:[{path:"group",operator:"eq",value:"A"}],action:"old_a"}],defaultAction:"old_b",evaluation}};
     const c={referencePolicy:{rules:[],defaultAction:"new",evaluation}};
     const episodes=Array.from({length:20},(_,i)=>({episodeId:"pair-"+i,state:{group:i<10?"A":"B"},
-      loggedAction:i<5?"new":i<10?"old_a":"old_b",scalarReward:i<5?1:-1,learningMode:"supervised_feedback" as const,behaviorProbability:null,guardrailViolation:false}));
+      loggedAction:i<5?"new":i<10?"old_a":"old_b",scalarReward:i<5?1:-1,learningMode:"supervised_feedback" as const,behaviorProbability:.5,guardrailViolation:false}));
     const result=evaluateReferenceReplay({candidateSpecification:c,baselineSpecification:b,episodes});
     expect(result.candidate.coverage).toBe(.25);
     expect(result.status).toBe("needs_review");
     expect(result.changedActionSupport.map(x=>[x.baselineAction,x.candidateMatchingEpisodes,x.sufficient])).toEqual([["old_a",5,true],["old_b",0,false]]);
+  });
+
+  describe("chance of the logged action", () => {
+    // Of 200 cases with high pressure, a random draw gave "new" in one of four. Low pressure always meant "hold".
+    const evaluation = { minimumEpisodes: 20, minimumCoverage: 0.2, minimumImprovement: 0.05, confidenceZ: 1.96 };
+    const policy = (action: string) => ({ referencePolicy: {
+      rules: [{ all: [{ path: "pressure", operator: "gte", value: 0.6 }], action }], defaultAction: "hold", evaluation,
+    } });
+    const pilot = (rewards: { old: number; new: number }): ReferenceReplayEpisode[] => [
+      ...Array.from({ length: 200 }, (_, index) => {
+        const loggedAction = index % 4 ? "old" as const : "new" as const;
+        return { episodeId: `drawn-${index}`, state: { pressure: 0.8 }, loggedAction, scalarReward: rewards[loggedAction],
+          behaviorProbability: loggedAction === "new" ? 0.25 : 0.75, learningMode: "supervised_feedback" as const, guardrailViolation: false };
+      }),
+      ...Array.from({ length: 50 }, (_, index) => ({ episodeId: `certain-${index}`, state: { pressure: 0.2 }, loggedAction: "hold",
+        scalarReward: 0.1, behaviorProbability: 1, learningMode: "supervised_feedback" as const, guardrailViolation: false })),
+    ];
+    const run = (episodes: ReferenceReplayEpisode[], candidateAction = "new") => evaluateReferenceReplay({
+      candidateSpecification: policy(candidateAction), baselineSpecification: policy("old"), episodes });
+    const without = (episodes: ReferenceReplayEpisode[], probability: number | null = null) =>
+      episodes.map((episode) => ({ ...episode, behaviorProbability: probability }));
+    const warning = (unlogged: number, changed = 200) => expect.stringContaining(
+      `In ${unlogged} of ${changed} episodes with a changed action, the logged action has no behavior probability below 1.`);
+    const worse = pilot({ old: -0.3, new: -0.4 });
+    const better = pilot({ old: 0.3, new: 0.7 });
+
+    it("decides by the logged chance", () => {
+      const failed = run(worse), passed = run(better);
+      expect(failed.status).toBe("failed");
+      expect(failed.estimatedImprovement).toBeCloseTo(-0.08, 10); // -0.1 in four of five cases
+      expect(passed.status).toBe("passed");
+      expect(passed.estimatedImprovement).toBeCloseTo(0.32, 10); // +0.4 in four of five cases
+      expect([...failed.warnings, ...passed.warnings]).toEqual([]);
+    });
+
+    it.each([["missing", null], ["1", 1]] as const)("gives no verdict when the chance is %s", (_label, probability) => {
+      // Counting how often an action was used instead turns both answers around.
+      const wrongPass = run(without(worse, probability)), wrongFail = run(without(better, probability));
+      expect(wrongPass.improvementConfidenceLower).toBeGreaterThan(0.05);
+      expect(wrongFail.improvementConfidenceUpper).toBeLessThan(0.05);
+      for (const result of [wrongPass, wrongFail]) {
+        expect(result.status).toBe("needs_review");
+        expect(result.warnings).toEqual([warning(200)]);
+      }
+    });
+
+    it("needs the chance in every changed case, and only there", () => {
+      const one = better.map((episode, index) => index ? episode : { ...episode, behaviorProbability: null });
+      expect(run(one)).toMatchObject({ status: "needs_review", warnings: [warning(1)] });
+      const thirdAction = one.map((episode, index) => index ? episode : { ...episode, loggedAction: "other" });
+      expect(run(thirdAction)).toMatchObject({ status: "needs_review", warnings: [warning(1)] });
+      const unchanged = better.map((episode) => episode.loggedAction === "hold" ? { ...episode, behaviorProbability: null } : episode);
+      expect(run(unchanged)).toEqual(run(better));
+    });
+
+    it("still fails a violated guardrail and an unchanged choice without a chance", () => {
+      const unsafe = without(better).map((episode, index) => ({ ...episode, guardrailViolation: index === 0 }));
+      expect(run(unsafe).status).toBe("failed");
+      expect(run(without(better), "old")).toMatchObject({ status: "failed", actionChanges: 0,
+        warnings: [expect.stringContaining("no action changes")] });
+    });
   });
 
   it("does not treat missing guardrail labels, logged actions or bandit propensities as safe evidence",()=>{

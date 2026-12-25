@@ -87,7 +87,7 @@ const learningContract: DecisionLearningContract = {
   rewardSpec,
   observationSchedule: ["7d"],
   terminalConditions: ["observation_complete"],
-  explorationPolicy: { enabled: false },
+  explorationPolicy: { mode: "randomized_pilot", probabilityPerAction: 0.5 },
   safetyConstraints: ["reversible_external_effect"],
   promotionCriteria: {
     minimumEpisodes: 20,
@@ -103,14 +103,17 @@ const evaluation = {
   minimumCoverage: 0.2,
 };
 
+// Under high pressure the pilot follows a random draw that the state records.
+// The policies that replay compares must not read that draw.
 const behaviorSpecification = {
   referencePolicy: {
-    rules: [
-      {
-        all: [{ path: "facts.0.objectValue", operator: "gte", value: 0.6 }],
-        action: "rebalance_route",
-      },
-    ],
+    rules: ["authorize_overtime", "rebalance_route"].map((action) => ({
+      all: [
+        { path: "facts.0.objectValue", operator: "gte", value: 0.6 },
+        { path: "pilotDraw", operator: "eq", value: action },
+      ],
+      action,
+    })),
     defaultAction: "hold",
     evaluation,
   },
@@ -129,10 +132,21 @@ const baselineSpecification = {
   },
 };
 
-const candidateSpecification = behaviorSpecification;
+const candidateSpecification = {
+  referencePolicy: {
+    rules: [
+      {
+        all: [{ path: "facts.0.objectValue", operator: "gte", value: 0.6 }],
+        action: "rebalance_route",
+      },
+    ],
+    defaultAction: "hold",
+    evaluation,
+  },
+};
 
 interface EpisodeFixture {
-  cohort: "training" | "holdout";
+  cohort: "training" | "holdout" | "unlogged";
   queuePressure: number;
   expectedAction: "hold" | "authorize_overtime" | "rebalance_route";
   observedRate: number;
@@ -149,11 +163,6 @@ const behaviorFixtures: EpisodeFixture[] = [
     observedRate: 0.8,
     baselineRate: 0.4,
   })),
-];
-
-const baselineFixtures: EpisodeFixture[] = [
-  { cohort: "training", queuePressure: 0.31, expectedAction: "hold", observedRate: 0.4, baselineRate: 0.4 },
-  { cohort: "training", queuePressure: 0.22, expectedAction: "hold", observedRate: 0.42, baselineRate: 0.4 },
   ...Array.from({ length: 10 }, (_, index) => ({
     cohort: "holdout" as const,
     queuePressure: 0.61 + index * 0.01,
@@ -161,6 +170,11 @@ const baselineFixtures: EpisodeFixture[] = [
     observedRate: 0.2,
     baselineRate: 0.4,
   })),
+];
+
+const baselineFixtures: EpisodeFixture[] = [
+  { cohort: "training", queuePressure: 0.31, expectedAction: "hold", observedRate: 0.4, baselineRate: 0.4 },
+  { cohort: "training", queuePressure: 0.22, expectedAction: "hold", observedRate: 0.42, baselineRate: 0.4 },
   ...Array.from({ length: 4 }, (_, index) => ({
     cohort: "holdout" as const,
     queuePressure: 0.21 + index * 0.03,
@@ -251,7 +265,7 @@ describePostgres("Postgres reference lifecycle", () => {
 
   async function createVersion(
     version: string,
-    specification: typeof behaviorSpecification,
+    specification: typeof behaviorSpecification | typeof candidateSpecification,
     parentVersionId?: string
   ) {
     const proposed = await lifecycle.createPolicyVersion(
@@ -284,12 +298,16 @@ describePostgres("Postgres reference lifecycle", () => {
 
   async function persistEpisode(fixture: EpisodeFixture, index: number) {
     const key = `${fixture.cohort}-${String(index + 1).padStart(2, "0")}`;
+    const drawn = fixture.cohort !== "unlogged" && fixture.queuePressure >= 0.6;
     const context = await lifecycle.createDecisionContext(
       {
         contextKey: `context:${key}`,
         question: "How should Harborlight respond to dispatch pressure?",
         decisionType: "operations.dispatch_overflow",
-        stateSnapshot: { facts: [{ objectValue: fixture.queuePressure }] },
+        stateSnapshot: {
+          facts: [{ objectValue: fixture.queuePressure }],
+          ...(drawn ? { pilotDraw: fixture.expectedAction } : {}),
+        },
         objective: { maximize: "harborlight.on_time_completion_rate" },
         constraints: ["Actions must be reversible."],
         requiredAuthority: { role: "dispatch_owner" },
@@ -301,6 +319,7 @@ describePostgres("Postgres reference lifecycle", () => {
       context.contextKey,
       {
         recommendationKey: `recommendation:${key}`,
+        ...(drawn ? { behaviorProbability: 0.5 } : {}),
         rationale: "Execute the frozen behavior policy over the accepted state.",
       },
       proposer
@@ -507,9 +526,9 @@ describePostgres("Postgres reference lifecycle", () => {
         (await lifecycle.recordObservation(episode.id, observationInput, proposer)).id
       ).toBe(observation.id);
     }
-    (fixture.cohort === "training" ? trainingEpisodeIds : holdoutEpisodeIds).push(
-      episode.id
-    );
+    if (fixture.cohort === "training") trainingEpisodeIds.push(episode.id);
+    if (fixture.cohort === "holdout") holdoutEpisodeIds.push(episode.id);
+    return { episodeId: episode.id, authorizationId: authorization.id, recommendationId: recommendation.id };
   }
 
   it("serializes migration and refuses a future schema version", async () => {
@@ -828,8 +847,8 @@ describePostgres("Postgres reference lifecycle", () => {
       candidate: { matchingEpisodes: 10, coverage: 0.5, guardrailViolations: 0 },
       baseline: { matchingEpisodes: 14, coverage: 0.7, guardrailViolations: 0 },
     });
-    expect(replay.metrics.estimatedImprovement).toBeCloseTo(0.55, 8);
-    expect(replay.metrics.improvementConfidenceLower).toBeGreaterThan(0.05);
+    expect(replay.metrics.estimatedImprovement).toBeCloseTo(1.1, 8);
+    expect(replay.metrics.improvementConfidenceLower).toBeCloseTo(0.785, 3);
 
     await expect(
       lifecycle.promoteCandidate(
@@ -876,14 +895,14 @@ describePostgres("Postgres reference lifecycle", () => {
     expect(snapshot.eventChain).toMatchObject({ valid: true, invalidSequence: null });
     expect(snapshot.rewardAggregates).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ episodeCount: 8, guardrailViolations: 0 }),
-        expect.objectContaining({ episodeCount: 16, guardrailViolations: 0 }),
+        expect.objectContaining({ episodeCount: 18, guardrailViolations: 0 }),
+        expect.objectContaining({ episodeCount: 6, guardrailViolations: 0 }),
       ])
     );
 
     expect(snapshot.rewardEvidenceSummaries).toEqual(expect.arrayContaining([
-      expect.objectContaining({episodeCount:8, observedRewardCount:8, guardrailViolationCount:0,unknownOutcomeCount:0,confidenceInterval:null}),
-      expect.objectContaining({episodeCount:16, observedRewardCount:16, guardrailViolationCount:0,unknownOutcomeCount:0,confidenceInterval:null}),
+      expect.objectContaining({episodeCount:18, observedRewardCount:18, guardrailViolationCount:0,unknownOutcomeCount:0,confidenceInterval:null}),
+      expect.objectContaining({episodeCount:6, observedRewardCount:6, guardrailViolationCount:0,unknownOutcomeCount:0,confidenceInterval:null}),
     ]));
 
     await expect(
@@ -2563,7 +2582,7 @@ describePostgres("Postgres reference lifecycle", () => {
     expect(snapshot.rewardAggregates).toContainEqual(
       expect.objectContaining({
         policyVersionId: baselineVersion.id,
-        episodeCount: 17,
+        episodeCount: 7,
         guardrailViolations: 1,
       })
     );
@@ -2803,6 +2822,38 @@ describePostgres("Postgres reference lifecycle", () => {
     await expect(lifecycle.promoteCandidate(candidate.id,{reviewRationale:"Cold start must not promote.",deploy:true},promoter))
       .rejects.toThrow(/passing evaluation/);
     expect((await lifecycle.getActivePolicy("operations.dispatch_overflow"))?.version.id).toBe(baselineVersion.id);
+  });
+
+  it("does not promote on a changed action that was stored without its chance", async () => {
+    // The deployed baseline chose overtime by its own rule, so there was no draw and no chance to log.
+    const unlogged = await persistEpisode({
+      cohort: "unlogged", queuePressure: 0.7, expectedAction: "authorize_overtime", observedRate: 0.2, baselineRate: 0.4,
+    }, behaviorFixtures.length + baselineFixtures.length);
+    const candidate = await lifecycle.createCandidate({
+      candidateKey: "unlogged-chance", policyKey: "harborlight-dispatch",
+      sourcePolicyVersionId: baselineVersion.id, proposedPolicyVersion: "1.3.98",
+      proposedSpecification: candidateSpecification, trainingEpisodeIds,
+      rationale: "Synthetic negative control for the logged chance.",
+    }, proposer);
+    const evaluate = (evaluationKey: string) => lifecycle.evaluateCandidate(candidate.id,
+      { evaluationKey, holdoutEpisodeIds: [...holdoutEpisodeIds, unlogged.episodeId] }, evaluator);
+    const replay = await evaluate("unlogged-chance");
+    expect(replay.lifecycleStatus).toBe("needs_review");
+    expect(replay.metrics.warnings).toEqual([expect.stringContaining("In 1 of 17 episodes with a changed action")]);
+    await expect(lifecycle.promoteCandidate(candidate.id, { reviewRationale: "Must not promote." }, promoter))
+      .rejects.toThrow(/passing evaluation/);
+
+    const setChance = (value: number) => pool.query(
+      "UPDATE t2k_reference.recommendations SET behavior_probability = $2 WHERE id = $1", [unlogged.recommendationId, value]);
+    await setChance(0.5);
+    try {
+      expect((await lifecycle.verifyEventChain()).valid).toBe(true);
+      expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({ valid: false, invalidAuthorizationIds: [unlogged.authorizationId] });
+      await expect(evaluate("edited-chance")).rejects.toThrow(/logged chance no longer matches the audit record/);
+    } finally {
+      await setChance(1);
+    }
+    expect((await lifecycle.verifyFrozenArtifacts()).invalidAuthorizationIds).toEqual([]);
   });
 
   it("checks the promoted rollback target before changing any active version", async () => {

@@ -59,6 +59,8 @@ const candidateSpecification = {
   },
 };
 
+// In a pilot, a random draw chose overtime or rebalancing whenever pressure
+// was high, each with a chance of 0.5. Below that pressure the pilot always held.
 const trainingEpisodeIds = Array.from(
   { length: 4 },
   (_, index) => `harborlight-training-${index + 1}`
@@ -68,18 +70,21 @@ const holdout = [
     episodeId: `harborlight-holdout-overtime-${index + 1}`,
     pressure: 0.61 + index * 0.01,
     loggedAction: "authorize_overtime",
+    behaviorProbability: 0.5,
     scalarReward: -0.5,
   })),
   ...Array.from({ length: 6 }, (_, index) => ({
     episodeId: `harborlight-holdout-rebalance-${index + 1}`,
     pressure: 0.72 + index * 0.01,
     loggedAction: "rebalance_route",
+    behaviorProbability: 0.5,
     scalarReward: 1,
   })),
   ...Array.from({ length: 4 }, (_, index) => ({
     episodeId: `harborlight-holdout-hold-${index + 1}`,
     pressure: 0.21 + index * 0.03,
     loggedAction: "hold",
+    behaviorProbability: 1,
     scalarReward: 0,
   })),
 ].map((episode) => ({
@@ -88,7 +93,7 @@ const holdout = [
   loggedAction: episode.loggedAction,
   scalarReward: episode.scalarReward,
   learningMode: "supervised_feedback",
-  behaviorProbability: null,
+  behaviorProbability: episode.behaviorProbability,
   guardrailViolation: false,
 }));
 
@@ -115,9 +120,20 @@ assert.ok(
 );
 assert.equal(replay.candidate.guardrailViolations, 0);
 
+const replayWithoutChances = evaluateReferenceReplay({
+  candidateSpecification,
+  baselineSpecification,
+  episodes: holdout.map((episode) => ({ ...episode, behaviorProbability: null })),
+});
+assert.equal(
+  replayWithoutChances.status,
+  "needs_review",
+  "The same outcomes must not pass without the logged chances"
+);
+
 const rewardAggregates = aggregatePolicyRewards(
   holdout.map((episode) => ({
-    policyVersionId: "dispatch-policy@1.0.0",
+    policyVersionId: "dispatch-policy@0.9.0",
     scalarReward: episode.scalarReward,
     guardrailViolation: episode.guardrailViolation,
   }))
@@ -139,6 +155,7 @@ console.log(
         improvementConfidenceLower: replay.improvementConfidenceLower,
         candidateCoverage: replay.candidate.coverage,
         baselineCoverage: replay.baseline.coverage,
+        statusWithoutLoggedChances: replayWithoutChances.status,
       },
       rewardAggregates,
     },

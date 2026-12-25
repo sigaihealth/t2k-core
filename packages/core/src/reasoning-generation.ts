@@ -4,7 +4,7 @@ import { evaluateGraphFunction, computeGraphEvaluationSuiteHash, preflightGraphE
 import { deepFreeze, GraphFunctionError, integer, object, reasoningData, requireCondition, textValue } from "./reasoning-input.js";
 import type { GraphEvaluationCase, GraphEvaluationScore, GraphFunctionDefinition, GraphFunctionTemplate } from "./reasoning-types.js";
 import { analyzeGraphGenerationCapabilities, boundedGraphSynthesisDiagnostics, graphGenerationIdentityDiagnostics,
-  graphGenerationMultiplicityDiagnostics, normalizeGraphGenerationRequirements, type GraphGenerationRequirements, type GraphSynthesisDiagnostic } from "./reasoning-synthesis.js";
+  graphGenerationMultiplicityDiagnostics, graphGenerationRequiredLinkDiagnostics, normalizeGraphGenerationRequirements, type GraphGenerationRequirements, type GraphSynthesisDiagnostic } from "./reasoning-synthesis.js";
 
 export type { GraphFunctionTemplate } from "./reasoning-types.js";
 export const GRAPH_GENERATION_LIMITS = Object.freeze({
@@ -84,12 +84,21 @@ export const GRAPH_GENERATION_DISTINCT_INSTRUCTIONS = [
   "A contract requiring distinct must include a distinct step on the intended binding; a contract preserving multiplicity must not use distinct.",
 ].join("\n");
 
+/** Opt-in addition, like the distinct instructions. */
+export const GRAPH_GENERATION_REQUIRED_LINK_INSTRUCTIONS = [
+  "required: a traverse step may add required:true. Use it only when reviewed requirements declare capability 'required_link', and only on the link the task names as required.",
+  "With required:true, a source entity without an accepted, current link leaves the whole result unresolved. Without it, that entity drops out and the result can be complete.",
+  "Apply conditions on the source entity before a required traverse, so that entities outside the question cannot leave the answer unresolved.",
+].join("\n");
+
 /** Let hosts preflight the same instruction bytes that candidate generation will dispatch. */
 export function graphGenerationInstructions(requirements?: GraphGenerationRequirements, trainingCases?: readonly GraphEvaluationCase[]): string {
-  const instructions = requirements?.multiplicity === "distinct" && requirements.capabilities.includes("distinct")
-    ? GRAPH_GENERATION_INSTRUCTIONS + "\n" + GRAPH_GENERATION_DISTINCT_INSTRUCTIONS : GRAPH_GENERATION_INSTRUCTIONS;
-  return trainingCases?.some((item) => item.expected.evidence.claimSetMatching)
-    ? instructions + "\n" + GRAPH_GENERATION_EXACT_EVIDENCE_INSTRUCTIONS : instructions;
+  return [
+    GRAPH_GENERATION_INSTRUCTIONS,
+    ...(requirements?.multiplicity === "distinct" && requirements.capabilities.includes("distinct") ? [GRAPH_GENERATION_DISTINCT_INSTRUCTIONS] : []),
+    ...(requirements?.capabilities.includes("required_link") ? [GRAPH_GENERATION_REQUIRED_LINK_INSTRUCTIONS] : []),
+    ...(trainingCases?.some((item) => item.expected.evidence.claimSetMatching) ? [GRAPH_GENERATION_EXACT_EVIDENCE_INSTRUCTIONS] : []),
+  ].join("\n");
 }
 
 export const GRAPH_GENERATION_EXACT_EVIDENCE_INSTRUCTIONS = [
@@ -223,7 +232,8 @@ export async function generateGraphFunction(
       record.status = evaluation.status === "passed" ? "ready" : "training_failed";
       record.feedback = boundedFeedback(evaluation.candidate.failures.map((item) =>
         item.caseId + ": " + item.reasons.join(" ") + " " + canonicalJson(item.issues)));
-      const contractDiagnostics = [...graphGenerationIdentityDiagnostics(program, input), ...graphGenerationMultiplicityDiagnostics(program, input)];
+      const contractDiagnostics = [...graphGenerationIdentityDiagnostics(program, input),
+        ...graphGenerationMultiplicityDiagnostics(program, input), ...graphGenerationRequiredLinkDiagnostics(program, input)];
       const entries: GraphSynthesisDiagnostic[] = [...evaluation.candidate.failures.flatMap((item) => item.diagnostics ?? []), ...contractDiagnostics];
       if (entries.length) record.diagnostics = boundedGraphSynthesisDiagnostics(entries);
       if (contractDiagnostics.length) {

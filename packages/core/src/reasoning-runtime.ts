@@ -195,7 +195,7 @@ export function executeGraphFunction(input: {
   const inWindow = (claim: GraphClaim) => Date.parse(claim.observedAt) <= asOf &&
     (!claim.validFrom || Date.parse(claim.validFrom) <= asOf) &&
     (!claim.validUntil || Date.parse(claim.validUntil) > asOf) && claim.status !== "retracted";
-  function resolve(claims: GraphClaim[], temporal: boolean, edge: boolean): Resolution {
+  function resolve(claims: GraphClaim[], temporal: boolean, edge: boolean, requiredEdge = false): Resolution {
     tick(claims.length + 1);
     const claimIds = claims.map((claim) => claim.claimId);
     const current = claims.filter(inWindow);
@@ -208,7 +208,10 @@ export function executeGraphFunction(input: {
     const accepted = current.filter((claim) => claim.status === "accepted");
     const fresh = accepted.filter((claim) => !temporal ||
       asOf - Date.parse(claim.observedAt) <= definition.maxAgeSeconds * 1000);
-    if (fresh.some((claim) => claim.evidence.length === 0)) {
+    // An opt-in required edge must account for all accepted claims that still
+    // apply at asOf. Age alone does not withdraw a current denial or a missing
+    // source. Preserve the historical behavior of ordinary traversals.
+    if ((requiredEdge ? accepted : fresh).some((claim) => claim.evidence.length === 0)) {
       return issue("missing_locator", "A current accepted claim has no source evidence locators.");
     }
     const evidenced = fresh.filter((claim) => claim.evidence.length > 0);
@@ -224,7 +227,8 @@ export function executeGraphFunction(input: {
     }
     // A newer timestamp does not silently settle disagreement between accepted claims.
     const values = new Map(positive.map((claim) => [canonicalJson(edge ? true : claim.value), edge ? true : claim.value!]));
-    if (values.size !== 1 || negative.some((claim) => edge || values.has(canonicalJson(claim.value)))) {
+    const contrary = requiredEdge ? accepted.filter((claim) => claim.polarity === "negative") : negative;
+    if (values.size !== 1 || contrary.some((claim) => edge || values.has(canonicalJson(claim.value)))) {
       return issue("conflicting_evidence", "Active accepted claims disagree or contradict one another.");
     }
     return { value: [...values.values()][0], claimIds,
@@ -286,6 +290,8 @@ export function executeGraphFunction(input: {
     } else if (step.op === "traverse") {
       for (const original of source) {
         tick();
+        let established = false;
+        const unresolved: GraphIssue[] = [];
         const groups = new Map<string, GraphClaim[]>();
         for (const claim of relations.get(key(step.direction, original.bindings[step.source], step.relation)) ?? []) {
           tick();
@@ -296,7 +302,7 @@ export function executeGraphFunction(input: {
           groups.get(target)!.push(claim);
         }
         for (const [target, claims] of [...groups.entries()].sort(([a], [b]) => compareCanonicalStrings(a, b))) {
-          const resolved = resolve(claims, true, true);
+          const resolved = resolve(claims, true, true, step.required === true);
           const row = copyRow(original);
           row.bindings[step.as] = target;
           if (resolved.value === false) {
@@ -304,10 +310,19 @@ export function executeGraphFunction(input: {
               claimIds: [...resolved.supportingClaimIds].sort() });
           } else {
             resolved.supportingClaimIds.forEach((id) => row.claimIds.add(id));
-            if (resolved.issue) row.issues.push({ ...resolved.issue, stepId: step.id, entityId: target, predicateRef: step.relation });
+            if (resolved.issue) {
+              const issue = { ...resolved.issue, stepId: step.id, entityId: target, predicateRef: step.relation };
+              row.issues.push(issue);
+              unresolved.push(issue);
+            } else established = true;
             push(rows, row);
           }
         }
+        // Kept outside the rows, so that a later filter cannot remove the open question together with its row.
+        if (step.required && !established) globalIssues.push(...(unresolved.length ? unresolved : [{
+          code: "missing_required_link", message: "The function requires this link, but the entity has no current one.",
+          stepId: step.id, entityId: original.bindings[step.source], predicateRef: step.relation,
+        }]));
       }
     } else if (step.op === "filter") {
       for (const original of source) {
