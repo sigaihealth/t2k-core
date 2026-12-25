@@ -70,8 +70,7 @@ MCP and both generated project types pin Core 0.12.0 exactly. New since 0.11:
   follows up to 66 transitive links instead of 21.
 
 Read the [upgrade notes](docs/releases/0.12.0.md) before you replay stored
-evaluations or run accepted graph functions on this version. If npm does not
-offer 0.12.0 yet, its release tags are still outstanding. Use 0.11.0 until then.
+evaluations or run accepted graph functions on this version.
 
 ### Earlier releases
 
