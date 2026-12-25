@@ -88,7 +88,7 @@ step, a freshness bound, and row/work limits.
 | Operator | Behavior |
 | --- | --- |
 | `lookup` | Select typed entities, optionally by a declared identifier argument. |
-| `traverse` | Follow one declared relation in either direction, preserving entity bindings. Compose multiple steps for multiple hops. |
+| `traverse` | Follow one declared relation in either direction, preserving entity bindings. Compose multiple steps for multiple hops. An entity without a link drops out, unless the step says `required: true`. |
 | `filter` | Apply typed `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, or string-list `contains` conditions. All conditions must hold. |
 | `distinct` | Collapse paths by one existing entity binding's exact graph id; retain only that binding and union all path support and unresolved issues. |
 | `project` | Return named literal, argument, entity-id, or property values. |
@@ -157,6 +157,45 @@ fails execution rather than returning a truncated answer. The introduction of
 distinct preserved the hashes of programs without that operator. See the
 receipt corrections below when revalidating a newer executable build.
 
+### Required links (unreleased)
+
+A traversal follows the links that exist. An entity without one drops out of
+the answer, and the result can be `complete` without it. That is right for
+"which routes could serve this job?". It is wrong for "is every worksite
+covered?": a worksite without a crew must not vanish from the answer.
+
+A `traverse` step can therefore say that its link is required:
+
+```json
+{ "id": "crews", "op": "traverse", "from": "worksites", "source": "worksite",
+  "relation": "example:relation:worksite:staffed_by:crew",
+  "direction": "outgoing", "as": "crew", "required": true }
+```
+
+Each source entity then needs at least one established link. An established
+link has a claim that is accepted, positive, current at `asOf`, fresh enough and
+sourced. No other current claim about the same link may dispute it, deny it or
+be accepted without a source. Otherwise the result is `needs_review` and its
+value is `null`, also for counts and sums:
+
+- No link, or only retracted, expired, future or denied ones: the issue is
+  `missing_required_link`. It names the step, the source entity and the
+  relation.
+- Only proposed, disputed, contradicted, stale or unsourced links: the issue is
+  the one that the link itself has, such as `stale_evidence`. It names the
+  linked entity, and it stays even if a later filter removes that entity.
+
+Each traversal needs its own `required`, which covers that step only. A later
+traversal without it, or a later filter on the linked entity, can still drop the
+source entity from a `complete` answer. Put conditions on the source entity
+before the required step: an entity that they exclude needs no link. A step
+without source entities raises no issue.
+
+`true` is the only accepted value; leave the field out otherwise. Functions
+without it keep their hashes, results and work counts. Core up to 0.12.0-rc.2
+rejects the field. Check that the installed `GRAPH_SYNTHESIS_CAPABILITIES`
+contains `required_link` before accepting a function that uses it.
+
 ## Snapshot and evidence semantics
 
 The host supplies a single authorized graph view with typed entities, claim
@@ -167,7 +206,11 @@ Missing properties can therefore remain unresolved rather than preventing the
 entire view from being represented.
 
 Accepted, current positive claims with source evidence establish property values.
-Unaccepted, missing, stale, or unsupported values produce `needs_review`. Conflicting
+Unaccepted, missing, stale, or unsupported property values produce `needs_review`.
+So do unaccepted, stale, or unsupported links that a function follows. If a later
+step drops the row, its open questions go with it. Only a
+[required step](#required-links-unreleased) without an established link keeps
+them, and only there does a missing link produce `needs_review`. Conflicting
 accepted values and active disputes also remain unresolved. Negative property
 claims do not invent a positive value. A current supported negative relation can
 exclude an edge; contradictory positive and negative edges remain unresolved.
@@ -414,6 +457,14 @@ does not prove the binding or step placement is correct; reviewed cases must
 establish that. Contracts that omit requirements preserve path multiplicity by
 default; a custom provider cannot bypass the explicit distinct opt-in by returning
 the operator directly. Existing programs that omit distinct retain their behavior.
+
+A contract that declares the capability `required_link` offers
+`required: true` in the program schema and appends
+`GRAPH_GENERATION_REQUIRED_LINK_INSTRUCTIONS`. The program must then contain at
+least one required traverse step. Without the declaration it must contain none.
+A mismatch gets the repair diagnostic `required_link_mismatch`, even when the
+development answers pass. Reviewed cases must still establish that the right
+link is required.
 
 `graphGenerationInstructions(requirements?, trainingCases?)` returns the exact
 instructions used by Core generation so hosts can preflight identical request

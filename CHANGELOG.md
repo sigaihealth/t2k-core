@@ -4,6 +4,15 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
+## [Unreleased]
+
+- A `traverse` step can say `required: true`. If a source entity then has no
+  established link, the result is `needs_review`. Until now the entity dropped
+  out, and the result could be `complete` and empty. Functions without the
+  option keep their hashes and results. Generation offers it for the new
+  capability `required_link`. See
+  [required links](docs/GRAPH_FUNCTIONS.md#required-links-unreleased).
+
 ## [0.12.0-rc.2] — candidate preparation (unpublished)
 
 - Report a dependency or root version range in a form that the compiler does

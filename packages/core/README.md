@@ -124,9 +124,12 @@ Compile a typed JSON program against an accepted ontology, execute against one
 host-authorized snapshot, and retain its result and claim-revision evidence.
 The interpreter supports lookup, relation traversal, conjunctive filters,
 projection, and count/sum/min/max/mean aggregation. It does not execute arbitrary
-code, fetch sources, call models, or authorize actions. Missing, stale or
-conflicting evidence returns `needs_review`; even completed results carry
-`authorization: "not_authorized"`.
+code, fetch sources, call models, or authorize actions. Missing property values
+and stale or conflicting evidence return `needs_review`, unless a later step
+drops the row; even completed results carry `authorization: "not_authorized"`.
+An entity without a link drops out of the answer, unless the `traverse` step
+says `required: true`. A missing link then returns `needs_review` too. See
+[required links](../../docs/GRAPH_FUNCTIONS.md#required-links-unreleased).
 
 Core 0.6.0 adds an experimental `distinct` operator for
 counting or summing each exact entity id once across multiple paths. It retains

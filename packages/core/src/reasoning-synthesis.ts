@@ -4,7 +4,7 @@ import type { GraphGenerationContract, GraphGenerationRequest } from "./reasonin
 import type { GraphValueType } from "./reasoning-types.js";
 
 export const GRAPH_SYNTHESIS_CAPABILITIES = Object.freeze([
-  "lookup", "traverse", "filter", "project", "count", "sum", "min", "max", "mean", "distinct",
+  "lookup", "traverse", "filter", "project", "count", "sum", "min", "max", "mean", "distinct", "required_link",
 ] as const);
 
 /** Explicit reviewed declarations; prose is not treated as a capability proof. */
@@ -157,8 +157,14 @@ export function graphGenerationProgramSchema(input: Pick<GraphGenerationRequest,
   if (idArgs.length) idOperands.push(strictObject({ argument: enumSchema(idArgs) }));
   const variants: Schema[] = [strictObject(lookup), strictObject({ ...lookup, entityId: { anyOf: idOperands } })];
   const relations = refs("structural_relationship");
-  if (relations.length) variants.push(strictObject({ id: stringSchema(), op: enumSchema(["traverse"]), from: stringSchema(),
-    source: stringSchema(), relation: enumSchema(relations), direction: enumSchema(["outgoing", "incoming"]), as: stringSchema() }));
+  if (relations.length) {
+    const traverse = { id: stringSchema(), op: enumSchema(["traverse"]), from: stringSchema(),
+      source: stringSchema(), relation: enumSchema(relations), direction: enumSchema(["outgoing", "incoming"]), as: stringSchema() };
+    variants.push(strictObject(traverse));
+    if (input.requirements?.capabilities.includes("required_link")) {
+      variants.push(strictObject({ ...traverse, required: { type: "boolean", enum: [true] } }));
+    }
+  }
   variants.push(strictObject({ id: stringSchema(), op: enumSchema(["filter"]), from: stringSchema(), all: { type: "array", minItems: 1, maxItems: 16,
     items: strictObject({ left: anyOperand, operator: enumSchema(["eq", "neq", "gt", "gte", "lt", "lte", "contains"]), right: anyOperand }) } }));
   if (input.requirements?.multiplicity === "distinct" && input.requirements.capabilities.includes("distinct")) {
@@ -204,6 +210,16 @@ export function graphGenerationMultiplicityDiagnostics(program: unknown, input: 
   return [{ code: "multiplicity_mismatch", category: "contract", action: "repair_program", path: "program.steps",
     message: usesDistinct ? "The reviewed contract preserves path multiplicity; remove the distinct step." :
       "The reviewed contract requires entity distinctness; add a distinct step on the intended entity binding before projection or aggregation." }];
+}
+
+/** Like distinct, the option and its declaration must agree. A reviewer still decides which link is required. */
+export function graphGenerationRequiredLinkDiagnostics(program: unknown, input: Pick<GraphGenerationContract, "requirements">): GraphSynthesisDiagnostic[] {
+  const steps = (program as { steps?: Array<{ op?: string; required?: unknown }> })?.steps;
+  const usesRequired = Array.isArray(steps) && steps.some((step) => step?.op === "traverse" && step.required === true);
+  if (usesRequired === (input.requirements?.capabilities.includes("required_link") ?? false)) return [];
+  return [{ code: "required_link_mismatch", category: "contract", action: "repair_program", path: "program.steps",
+    message: usesRequired ? "The reviewed contract declares no required link; remove required:true from the traverse steps." :
+      "The reviewed contract declares a required link; add required:true to the traverse step whose missing link must stop the answer." }];
 }
 
 /** Bound entire diagnostic entries as JSON, retaining counts even when samples are omitted. */
