@@ -12,8 +12,9 @@ rules in the versioned specification.
   `needs_review`. A missing chance counted as 1, so a worse action could pass
   only because of how often each action had been used. `contextual_bandit` and
   `sequential_rl` still reject episodes without any chance.
-  A stored pass of this kind no longer allows a promotion, a staged deployment
-  or a reactivation. Rollback to the version deployed before stays possible.
+  A stored pass without such logged chances no longer allows a promotion, a
+  staged deployment or a reactivation. Rollback to the version deployed before
+  stays possible.
 - The Postgres lifecycle refuses replay evidence whose stored chance differs
   from its audit record.
 - The Harborlight example and the starter collect their evidence in a pilot with
