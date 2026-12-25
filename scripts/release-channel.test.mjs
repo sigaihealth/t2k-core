@@ -78,7 +78,7 @@ test("coordinated replay-v2 candidate manifests, both template pins and lock agr
   const read=async(file)=>JSON.parse(await fs.readFile(new URL("../"+file,import.meta.url),"utf8"));
   const root=await read("package.json"),core=await read("packages/core/package.json"),
     mcp=await read("packages/mcp/package.json"),scaffold=await read("packages/create-t2k/package.json"),lock=await read("package-lock.json");
-  assert.equal(root.version,"0.12.0-rc.2");assert.equal(core.version,"0.12.0-rc.2");assert.equal(mcp.version,"0.7.0-rc.2");assert.equal(scaffold.version,"0.8.0-rc.2");
+  assert.equal(root.version,"0.12.0-rc.3");assert.equal(core.version,"0.12.0-rc.3");assert.equal(mcp.version,"0.7.0-rc.3");assert.equal(scaffold.version,"0.8.0-rc.3");
   assert.equal(mcp.dependencies["@t2kai/core"],core.version);
   for(const profile of ["template","template-integration-hub"]){
     assert.equal((await read(`packages/create-t2k/${profile}/package.json.template`)).dependencies["@t2kai/core"],core.version);

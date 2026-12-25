@@ -4,7 +4,7 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
-## [Unreleased]
+## [0.12.0-rc.3] — candidate preparation (unpublished)
 
 - Replay no longer passes or fails a candidate on episodes that lack a logged
   chance. Where candidate and baseline choose different actions, the logged
@@ -26,8 +26,9 @@ rules in the versioned specification.
   option keep their hashes and results. Generation offers it for the new
   capability `required_link`. See
   [required links](docs/GRAPH_FUNCTIONS.md#required-links-unreleased).
+- Required links also refuse older but still-current opposing or unsourced accepted claims.
 
-## [0.12.0-rc.2] — candidate preparation (unpublished)
+## [0.12.0-rc.2] — published candidate
 
 - Report a dependency or root version range in a form that the compiler does
   not read, such as `^1`, `1.x` or `>= 1.0.0`, as `unsupported_version_range`.
