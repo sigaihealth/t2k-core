@@ -286,6 +286,8 @@ export function executeGraphFunction(input: {
     } else if (step.op === "traverse") {
       for (const original of source) {
         tick();
+        let established = false;
+        const unresolved: GraphIssue[] = [];
         const groups = new Map<string, GraphClaim[]>();
         for (const claim of relations.get(key(step.direction, original.bindings[step.source], step.relation)) ?? []) {
           tick();
@@ -304,10 +306,19 @@ export function executeGraphFunction(input: {
               claimIds: [...resolved.supportingClaimIds].sort() });
           } else {
             resolved.supportingClaimIds.forEach((id) => row.claimIds.add(id));
-            if (resolved.issue) row.issues.push({ ...resolved.issue, stepId: step.id, entityId: target, predicateRef: step.relation });
+            if (resolved.issue) {
+              const issue = { ...resolved.issue, stepId: step.id, entityId: target, predicateRef: step.relation };
+              row.issues.push(issue);
+              unresolved.push(issue);
+            } else established = true;
             push(rows, row);
           }
         }
+        // Kept outside the rows, so that a later filter cannot remove the open question together with its row.
+        if (step.required && !established) globalIssues.push(...(unresolved.length ? unresolved : [{
+          code: "missing_required_link", message: "The function requires this link, but the entity has no current one.",
+          stepId: step.id, entityId: original.bindings[step.source], predicateRef: step.relation,
+        }]));
       }
     } else if (step.op === "filter") {
       for (const original of source) {

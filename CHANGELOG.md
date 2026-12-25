@@ -20,6 +20,12 @@ rules in the versioned specification.
 - The Harborlight example and the starter collect their evidence in a pilot with
   a random draw. Their estimated improvement is 1.10, not 0.55.
 - See [migration notes](docs/releases/replay-logged-chance.md).
+- A `traverse` step can say `required: true`. If a source entity then has no
+  established link, the result is `needs_review`. Until now the entity dropped
+  out, and the result could be `complete` and empty. Functions without the
+  option keep their hashes and results. Generation offers it for the new
+  capability `required_link`. See
+  [required links](docs/GRAPH_FUNCTIONS.md#required-links-unreleased).
 
 ## [0.12.0-rc.2] — candidate preparation (unpublished)
 
