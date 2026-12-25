@@ -60,3 +60,10 @@ creation hash, and matches the context and episode opening receipt identities.
 The frozen-artifact verifier reports invalid episode IDs and orphan opening
 events. These checks do not retroactively attest fields absent from historical
 creation receipts (for example, the episode's external-effect flag).
+
+New episode-opening events also bind the actual external-effect flag. Editing
+an external episode to look internal can no longer bypass connector receipt
+reconciliation. When checking a still-open legacy episode, the internal-only
+exception additionally requires the original human authorization condition.
+Legacy opening events that omitted the flag remain explicitly unbound in the
+verifier; do not treat them as proof of the originally selected execution mode.

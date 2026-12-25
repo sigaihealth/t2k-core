@@ -74,7 +74,8 @@ for(const {name,weak,episodesPerAction,entry,databaseUrl} of runtimes)(entry&&da
         proposedSpecification:spec("a"),trainingEpisodeIds:training,rationale:"Check modern weak floor."},proposer);
       const integrity=await next.verifyFrozenArtifacts();
       expect(integrity.valid).toBe(true);
-      expect(integrity.fullyBound).toBe(!weak);
+      expect(integrity.fullyBound).toBe(false); // Older opening receipts do not attest externalEffect.
+      expect(integrity.legacyUnboundEpisodeEffectIds).toHaveLength(training.length+legacy.length+modern.length);
       expect(integrity.legacyUnboundObservationIds.length>0).toBe(weak);
       const changed=(await pool.query("SELECT id,observed_value FROM t2k_reference.episode_observations WHERE decision_episode_id=$1",[legacy[0]])).rows[0]!;
       await pool.query("UPDATE t2k_reference.episode_observations SET observed_value='0.1'::jsonb WHERE id=$1",[changed.id]);

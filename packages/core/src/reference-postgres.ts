@@ -454,6 +454,8 @@ export interface ReferenceFrozenArtifactVerification {
   episodeCount: number;
   invalidEpisodeIds: string[];
   orphanEpisodeEventIds: string[];
+  /** Legacy opening receipts did not bind the external-effect flag. */
+  legacyUnboundEpisodeEffectIds: string[];
   authorizationCount: number;
   observationCount: number;
   invalidAuthorizationIds: string[];
@@ -966,7 +968,7 @@ async function requireAuthorizationBinding(client: PoolClient, authorizationId: 
 async function requireEpisodeRecordBindings(client: PoolClient, ids: string[]) {
   const episodes = await client.query<EpisodeAuditRow>(EPISODE_AUDIT_SQL + " WHERE ep.id=ANY($1::uuid[])",[ids]);
   if (episodes.rows.length !== ids.length || episodes.rows.some(row => !episodeBindingValid(row))) {
-    throw new ReferenceLifecycleConflictError("Episode snapshot or identity no longer matches its frozen Decision Context and opening receipt.");
+    throw new ReferenceLifecycleConflictError("Episode snapshot, identity, or external-effect authorization no longer matches its frozen Decision Context and opening receipt.");
   }
   const authorizations = await client.query<AuthorizationAuditRow>(AUTHORIZATION_AUDIT_SQL +
     " WHERE a.id IN (SELECT authorized_decision_id FROM t2k_reference.decision_episodes WHERE id=ANY($1::uuid[]))",[ids]);
@@ -1331,11 +1333,12 @@ const FROZEN_POLICY_SELECT = `SELECT versions.*, policies.policy_key, policies.d
 type EpisodeAuditRow = QueryResultRow & {
   context_record: QueryResultRow; policy_record: QueryResultRow;
   recommendation_context_id: string; recommendation_policy_id: string;
+  authorization_conditions: JsonValue[];
   context_receipts: RecordAuditReceipt[]; episode_receipts: RecordAuditReceipt[];
 };
 const EPISODE_AUDIT_SQL = `SELECT ep.*,to_jsonb(c) AS context_record,
   to_jsonb(v) AS policy_record,r.decision_context_id AS recommendation_context_id,
-  r.policy_version_id AS recommendation_policy_id,
+  r.policy_version_id AS recommendation_policy_id,a.conditions AS authorization_conditions,
   (SELECT COALESCE(jsonb_agg(jsonb_build_object('actorType',e.actor_type,'actorId',e.actor_id,'payload',e.payload) ORDER BY e.sequence),'[]'::jsonb)
    FROM t2k_reference.lifecycle_events e WHERE e.object_type='decision_context' AND e.object_id=c.id AND e.event_type='decision_context_created') AS context_receipts,
   (SELECT COALESCE(jsonb_agg(jsonb_build_object('actorType',e.actor_type,'actorId',e.actor_id,'payload',e.payload) ORDER BY e.sequence),'[]'::jsonb)
@@ -1363,7 +1366,14 @@ function episodeBindingValid(row: EpisodeAuditRow) {
       row.episode_receipts.length === 1 && !!er &&
       er.actorType === ep.openedByActorType && er.actorId === ep.openedByActorId &&
       er.payload.contextId === context.id && er.payload.policyVersionId === policy.id &&
-      er.payload.authorizationId === ep.authorizedDecisionId;
+      er.payload.authorizationId === ep.authorizedDecisionId &&
+      // Older opening receipts omitted this value. Never call them fully bound.
+      (!Object.hasOwn(er.payload, "externalEffect") || er.payload.externalEffect === ep.externalEffect) &&
+      // For open episodes, even legacy records can only skip terminal receipt
+      // reconciliation when an explicit, audit-bound human authorization permits internal execution.
+      (ep.externalEffect || ep.lifecycleStatus === "closed" || (Array.isArray(row.authorization_conditions) &&
+        row.authorization_conditions.some(condition => condition && typeof condition === "object" &&
+          !Array.isArray(condition) && condition.executionEffect === "internal")));
   } catch { return false; }
 }
 
@@ -2787,6 +2797,7 @@ export class PostgresReferenceLifecycle {
             contextId: binding.context_id,
             policyVersionId: frozen.policy.id,
             authorizationId: binding.authorization_id,
+            externalEffect: input.externalEffect ?? true,
           },
         });
         return camelizeRow<ReferenceEpisodeRecord>(result.rows[0]!);
@@ -5413,6 +5424,8 @@ export class PostgresReferenceLifecycle {
       const observations = await client.query<ObservationAuditRow>(OBSERVATION_AUDIT_SQL);
       const sorted = (ids: string[]) => ids.sort(compareCanonicalStrings);
       const invalidEpisodeIds = sorted(episodes.rows.filter(row => !episodeBindingValid(row)).map(row => row.id as string));
+      const legacyUnboundEpisodeEffectIds = sorted(episodes.rows.filter(row => episodeBindingValid(row) &&
+        !Object.hasOwn(row.episode_receipts[0]!.payload, "externalEffect")).map(row => row.id as string));
       const invalidAuthorizationIds = sorted(authorizations.rows.filter(row => authorizationBindingStatus(row) === "invalid").map(row => row.id as string));
       const invalidObservationIds = sorted(observations.rows.filter(row => observationBindingStatus(row) === "invalid").map(row => row.id as string));
       const legacyUnboundAuthorizationIds = sorted(authorizations.rows.filter(row => authorizationBindingStatus(row) === "legacy_unbound").map(row => row.id as string));
@@ -5427,10 +5440,10 @@ export class PostgresReferenceLifecycle {
       const orphanObservationEventIds = sorted(history.rows.filter(row=>row.object_type==="episode_observation" && row.event_type==="episode_observation_recorded" && !observationIds.has(row.object_id)).map(row=>row.id as string));
       const valid = eventChainValid && [invalidPolicyVersionIds,invalidContextIds,invalidEpisodeIds,orphanEpisodeEventIds,invalidAuthorizationIds,invalidObservationIds,orphanAuthorizationEventIds,orphanObservationEventIds].every(ids=>ids.length===0);
       return { valid, policyVersionCount: policies.size, contextCount: contexts.rows.length, invalidPolicyVersionIds, invalidContextIds,
-        episodeCount: episodes.rows.length, invalidEpisodeIds, orphanEpisodeEventIds,
+        episodeCount: episodes.rows.length, invalidEpisodeIds, orphanEpisodeEventIds, legacyUnboundEpisodeEffectIds,
         authorizationCount:authorizations.rows.length,observationCount:observations.rows.length,invalidAuthorizationIds,invalidObservationIds,
         legacyUnboundAuthorizationIds,legacyUnboundObservationIds,orphanAuthorizationEventIds,orphanObservationEventIds,eventChainValid,
-        fullyBound:valid&&legacyUnboundAuthorizationIds.length===0&&legacyUnboundObservationIds.length===0 };
+        fullyBound:valid&&legacyUnboundEpisodeEffectIds.length===0&&legacyUnboundAuthorizationIds.length===0&&legacyUnboundObservationIds.length===0 };
     });
   }
 

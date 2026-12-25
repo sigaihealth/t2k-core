@@ -3244,12 +3244,20 @@ describePostgres("Postgres reference lifecycle", () => {
       outcome:"unknown" as const,reconciliationStatus:"pending" as const,
       requestHash:"synthetic-request",responseHash:"synthetic-response",rollbackContract:{restore:true},
       receivedAt:"2026-02-01T00:00:00Z"};
-    const original = await lifecycle.recordExecutionReceipt(episode.id,delivery,proposer);
     await lifecycle.recordObservation(episode.id,{measureRef:rewardSpec[0]!.measureRef,
       observedValue:0.8,baselineValue:0.7,unit:"ratio",observationWindow:"7d",
       sourceRefs:["fixture://external-observation"], observedAt:"2026-02-03T00:00:00Z"},proposer);
     await lifecycle.assessReward(episode.id,{assessmentKey:"sole-pending",attribution:{method:"synthetic"}},rewardEngine);
-    await expect(lifecycle.closeEpisode(episode.id,"Still unresolved",reviewer)).rejects.toThrow(/reconciled receipt/);
+    await expect(lifecycle.closeEpisode(episode.id,"No connector receipt",reviewer)).rejects.toThrow(/reconciled receipt/);
+    await pool.query("UPDATE t2k_reference.decision_episodes SET external_effect=false WHERE id=$1",[episode.id]);
+    try {
+      expect((await lifecycle.verifyEventChain()).valid).toBe(true);
+      expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({valid:false,fullyBound:false,invalidEpisodeIds:[episode.id]});
+      await expect(lifecycle.closeEpisode(episode.id,"External effect flag changed",reviewer)).rejects.toThrow(/external.effect|episode.*binding|episode.*receipt|internal.only/i);
+    } finally {
+      await pool.query("UPDATE t2k_reference.decision_episodes SET external_effect=true WHERE id=$1",[episode.id]);
+    }
+    const original = await lifecycle.recordExecutionReceipt(episode.id,delivery,proposer);    await expect(lifecycle.closeEpisode(episode.id,"Still unresolved",reviewer)).rejects.toThrow(/reconciled receipt/);
     await lifecycle.settleExecutionReceipt(original.id,{outcome:"succeeded",
       evidence:{source:"fixture://terminal-confirmation"},rationale:"Independent terminal evidence"},reviewer);
     await expect(lifecycle.closeEpisode(episode.id,"Terminal and observed",reviewer)).resolves.toMatchObject({lifecycleStatus:"closed"});
