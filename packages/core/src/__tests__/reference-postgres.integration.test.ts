@@ -2728,6 +2728,17 @@ describePostgres("Postgres reference lifecycle", () => {
     const promote = () => lifecycle.promoteCandidate(candidate.id, {
       reviewRationale: "Stage only after independent evaluation.", deploy: false,
     }, promoter);
+    // An intact audit chain is not enough if a replay reads a mutable episode snapshot.
+    const holdoutId = holdoutEpisodeIds[0]!;
+    const savedState = await pool.query<{state_snapshot:unknown}>("SELECT state_snapshot FROM t2k_reference.decision_episodes WHERE id=$1",[holdoutId]);
+    await pool.query("UPDATE t2k_reference.decision_episodes SET state_snapshot='{\"facts\":[{\"objectValue\":0.999}]}'::jsonb WHERE id=$1",[holdoutId]);
+    try {
+      expect((await lifecycle.verifyEventChain()).valid).toBe(true);
+      expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({valid:false,fullyBound:false,invalidEpisodeIds:[holdoutId]});
+      await expect(evaluate("edited-holdout-context")).rejects.toThrow(/episode.*(context|snapshot|binding)/i);
+    } finally {
+      await pool.query("UPDATE t2k_reference.decision_episodes SET state_snapshot=$2::jsonb WHERE id=$1",[holdoutId,JSON.stringify(savedState.rows[0]!.state_snapshot)]);
+    }
     const old = await evaluate("legacy-pass");
     await pool.query(
       "UPDATE t2k_reference.policy_evaluations SET metrics = metrics - 'evidenceHash' WHERE id = $1",
@@ -3152,8 +3163,19 @@ describePostgres("Postgres reference lifecycle", () => {
     }
     await lifecycle.assessReward(episode.id,{assessmentKey:"original-observation"},rewardEngine);
     expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({valid:true,fullyBound:true,invalidAuthorizationIds:[],invalidObservationIds:[]});
-    await lifecycle.recordObservation(episode.id,{measureRef:rewardSpec[1]!.measureRef,observedValue:0.9,unit:"ratio",
+    const guardrailObservation=await lifecycle.recordObservation(episode.id,{measureRef:rewardSpec[1]!.measureRef,observedValue:0.9,unit:"ratio",
       observationWindow:"7d",sourceRefs:["fixture://guardrail-violation"],observedAt:"2026-02-02T00:00:00Z"},proposer);
+    // The audit event survives a deleted observation. An orphaned optional
+    // guardrail observation must not turn a known violation into a complete reward.
+    const saved = await pool.query<{record:unknown}>("SELECT to_jsonb(o) AS record FROM t2k_reference.episode_observations o WHERE id=$1",[guardrailObservation.id]);
+    await pool.query("DELETE FROM t2k_reference.episode_observations WHERE id=$1",[guardrailObservation.id]);
+    try {
+      expect((await lifecycle.verifyEventChain()).valid).toBe(true);
+      expect(await lifecycle.verifyFrozenArtifacts()).toMatchObject({valid:false,fullyBound:false,orphanObservationEventIds:[expect.any(String)]});
+      await expect(lifecycle.assessReward(episode.id,{assessmentKey:"deleted-guardrail"},rewardEngine)).rejects.toThrow(/observation.*(missing|removed|deleted)/i);
+    } finally {
+      await pool.query("INSERT INTO t2k_reference.episode_observations SELECT * FROM jsonb_populate_record(NULL::t2k_reference.episode_observations,$1::jsonb)",[JSON.stringify(saved.rows[0]!.record)]);
+    }
     const penalty=await lifecycle.assessReward(episode.id,{assessmentKey:"categorical-guardrail"},rewardEngine);
     expect(penalty).toMatchObject({lifecycleStatus:"guardrail_violation",scalarReward:null,evaluationReward:-1});
     await lifecycle.closeEpisode(episode.id,"Synthetic terminal guardrail reviewed.",reviewer);

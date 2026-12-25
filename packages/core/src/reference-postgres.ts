@@ -451,6 +451,9 @@ export interface ReferenceFrozenArtifactVerification {
   contextCount: number;
   invalidPolicyVersionIds: string[];
   invalidContextIds: string[];
+  episodeCount: number;
+  invalidEpisodeIds: string[];
+  orphanEpisodeEventIds: string[];
   authorizationCount: number;
   observationCount: number;
   invalidAuthorizationIds: string[];
@@ -961,10 +964,28 @@ async function requireAuthorizationBinding(client: PoolClient, authorizationId: 
   }
 }
 async function requireEpisodeRecordBindings(client: PoolClient, ids: string[]) {
+  const episodes = await client.query<EpisodeAuditRow>(EPISODE_AUDIT_SQL + " WHERE ep.id=ANY($1::uuid[])",[ids]);
+  if (episodes.rows.length !== ids.length || episodes.rows.some(row => !episodeBindingValid(row))) {
+    throw new ReferenceLifecycleConflictError("Episode snapshot or identity no longer matches its frozen Decision Context and opening receipt.");
+  }
   const authorizations = await client.query<AuthorizationAuditRow>(AUTHORIZATION_AUDIT_SQL +
     " WHERE a.id IN (SELECT authorized_decision_id FROM t2k_reference.decision_episodes WHERE id=ANY($1::uuid[]))",[ids]);
   if (authorizations.rows.length !== ids.length || authorizations.rows.some(row => authorizationBindingStatus(row) === "invalid")) {
     throw new ReferenceLifecycleConflictError("Episode authorized action or its logged chance no longer matches the audit record.");
+  }
+  // Checking only rows that remain in storage cannot detect an observation
+  // deleted (or moved to another episode) after its creation event was recorded.
+  // In particular, dropping an optional guardrail can otherwise manufacture a
+  // favorable new assessment while the intact audit chain still records a breach.
+  const missing = await client.query(
+    `SELECT 1 FROM t2k_reference.lifecycle_events e
+      LEFT JOIN t2k_reference.episode_observations o ON o.id=e.object_id
+      WHERE e.object_type='episode_observation' AND e.event_type='episode_observation_recorded'
+        AND e.payload->>'episodeId'=ANY($1::text[])
+        AND (o.id IS NULL OR o.decision_episode_id::text IS DISTINCT FROM e.payload->>'episodeId')
+      LIMIT 1`,[ids]);
+  if (missing.rows.length) {
+    throw new ReferenceLifecycleConflictError("Episode observation is missing or no longer belongs to its recorded episode.");
   }
   const observations = await client.query<ObservationAuditRow>(OBSERVATION_AUDIT_SQL + " WHERE o.decision_episode_id=ANY($1::uuid[]) ORDER BY o.id",[ids]);
   if (observations.rows.some(row => observationBindingStatus(row) === "invalid")) {
@@ -1303,6 +1324,48 @@ const FROZEN_POLICY_SELECT = `SELECT versions.*, policies.policy_key, policies.d
     FROM t2k_reference.reasoning_policy_versions versions
     JOIN t2k_reference.reasoning_policies policies ON policies.id = versions.policy_id
     LEFT JOIN t2k_reference.reasoning_policy_versions parent ON parent.id = versions.parent_version_id`;
+
+// The episode contains a redundant copy of the state and learning contract
+// used by replay. Compare the copy with the frozen source and its creation
+// receipt, not merely with the latest reward or a newly computed replay hash.
+type EpisodeAuditRow = QueryResultRow & {
+  context_record: QueryResultRow; policy_record: QueryResultRow;
+  recommendation_context_id: string; recommendation_policy_id: string;
+  context_receipts: RecordAuditReceipt[]; episode_receipts: RecordAuditReceipt[];
+};
+const EPISODE_AUDIT_SQL = `SELECT ep.*,to_jsonb(c) AS context_record,
+  to_jsonb(v) AS policy_record,r.decision_context_id AS recommendation_context_id,
+  r.policy_version_id AS recommendation_policy_id,
+  (SELECT COALESCE(jsonb_agg(jsonb_build_object('actorType',e.actor_type,'actorId',e.actor_id,'payload',e.payload) ORDER BY e.sequence),'[]'::jsonb)
+   FROM t2k_reference.lifecycle_events e WHERE e.object_type='decision_context' AND e.object_id=c.id AND e.event_type='decision_context_created') AS context_receipts,
+  (SELECT COALESCE(jsonb_agg(jsonb_build_object('actorType',e.actor_type,'actorId',e.actor_id,'payload',e.payload) ORDER BY e.sequence),'[]'::jsonb)
+   FROM t2k_reference.lifecycle_events e WHERE e.object_type='decision_episode' AND e.object_id=ep.id AND e.event_type='decision_episode_opened') AS episode_receipts
+  FROM t2k_reference.decision_episodes ep
+  JOIN t2k_reference.decision_contexts c ON c.id=ep.decision_context_id
+  JOIN (${FROZEN_POLICY_SELECT}) v ON v.id=c.policy_version_id
+  JOIN t2k_reference.authorized_decisions a ON a.id=ep.authorized_decision_id
+  JOIN t2k_reference.recommendations r ON r.id=a.recommendation_id`;
+function episodeBindingValid(row: EpisodeAuditRow) {
+  try {
+    const ep = camelizeRow<ReferenceEpisodeRecord>(row);
+    const context = camelizeRow<ReferenceDecisionContextRecord>(row.context_record);
+    const policy = camelizeRow<FrozenPolicyRow>(row.policy_record);
+    const cr = row.context_receipts[0], er = row.episode_receipts[0];
+    return policyBindingValid(policy) && contextBindingValid(context,policy) &&
+      ep.policyVersionId === policy.id && ep.learningMode === policy.learningMode &&
+      semanticHash(ep.stateSnapshot) === semanticHash(context.stateSnapshot) &&
+      semanticHash(ep.learningContract) === semanticHash(context.learningContract) &&
+      row.recommendation_context_id === context.id && row.recommendation_policy_id === policy.id &&
+      row.context_receipts.length === 1 && !!cr &&
+      cr.actorType === context.createdByActorType && cr.actorId === context.createdByActorId &&
+      cr.payload.contextKey === context.contextKey && cr.payload.contextHash === context.contextHash &&
+      cr.payload.policyVersionId === policy.id && cr.payload.policyContentHash === policy.contentHash &&
+      row.episode_receipts.length === 1 && !!er &&
+      er.actorType === ep.openedByActorType && er.actorId === ep.openedByActorId &&
+      er.payload.contextId === context.id && er.payload.policyVersionId === policy.id &&
+      er.payload.authorizationId === ep.authorizedDecisionId;
+  } catch { return false; }
+}
 
 async function requireFrozenPolicy(client: PoolClient, id: string) {
   const row = await one(client, FROZEN_POLICY_SELECT + " WHERE versions.id = $1 FOR SHARE OF versions",
@@ -5345,9 +5408,11 @@ export class PostgresReferenceLifecycle {
         const policy = policies.get(context.policyVersionId);
         return !policy || invalidPolicies.has(policy.id) || !contextBindingValid(context, policy);
       }).map(context => context.id).sort(compareCanonicalStrings);
+      const episodes = await client.query<EpisodeAuditRow>(EPISODE_AUDIT_SQL);
       const authorizations = await client.query<AuthorizationAuditRow>(AUTHORIZATION_AUDIT_SQL);
       const observations = await client.query<ObservationAuditRow>(OBSERVATION_AUDIT_SQL);
       const sorted = (ids: string[]) => ids.sort(compareCanonicalStrings);
+      const invalidEpisodeIds = sorted(episodes.rows.filter(row => !episodeBindingValid(row)).map(row => row.id as string));
       const invalidAuthorizationIds = sorted(authorizations.rows.filter(row => authorizationBindingStatus(row) === "invalid").map(row => row.id as string));
       const invalidObservationIds = sorted(observations.rows.filter(row => observationBindingStatus(row) === "invalid").map(row => row.id as string));
       const legacyUnboundAuthorizationIds = sorted(authorizations.rows.filter(row => authorizationBindingStatus(row) === "legacy_unbound").map(row => row.id as string));
@@ -5355,11 +5420,14 @@ export class PostgresReferenceLifecycle {
       const history = await client.query(`SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
         FROM t2k_reference.lifecycle_events ORDER BY sequence ASC`);
       const eventChainValid = verifyLifecycleEventRows(history.rows).valid;
+      const episodeIds = new Set(episodes.rows.map(row=>row.id));
+      const orphanEpisodeEventIds = sorted(history.rows.filter(row=>row.object_type==="decision_episode" && row.event_type==="decision_episode_opened" && !episodeIds.has(row.object_id)).map(row=>row.id as string));
       const authorizationIds = new Set(authorizations.rows.map(row=>row.id)), observationIds = new Set(observations.rows.map(row=>row.id));
       const orphanAuthorizationEventIds = sorted(history.rows.filter(row=>row.object_type==="authorized_decision" && row.event_type==="decision_authorized" && !authorizationIds.has(row.object_id)).map(row=>row.id as string));
       const orphanObservationEventIds = sorted(history.rows.filter(row=>row.object_type==="episode_observation" && row.event_type==="episode_observation_recorded" && !observationIds.has(row.object_id)).map(row=>row.id as string));
-      const valid = eventChainValid && [invalidPolicyVersionIds,invalidContextIds,invalidAuthorizationIds,invalidObservationIds,orphanAuthorizationEventIds,orphanObservationEventIds].every(ids=>ids.length===0);
+      const valid = eventChainValid && [invalidPolicyVersionIds,invalidContextIds,invalidEpisodeIds,orphanEpisodeEventIds,invalidAuthorizationIds,invalidObservationIds,orphanAuthorizationEventIds,orphanObservationEventIds].every(ids=>ids.length===0);
       return { valid, policyVersionCount: policies.size, contextCount: contexts.rows.length, invalidPolicyVersionIds, invalidContextIds,
+        episodeCount: episodes.rows.length, invalidEpisodeIds, orphanEpisodeEventIds,
         authorizationCount:authorizations.rows.length,observationCount:observations.rows.length,invalidAuthorizationIds,invalidObservationIds,
         legacyUnboundAuthorizationIds,legacyUnboundObservationIds,orphanAuthorizationEventIds,orphanObservationEventIds,eventChainValid,
         fullyBound:valid&&legacyUnboundAuthorizationIds.length===0&&legacyUnboundObservationIds.length===0 };

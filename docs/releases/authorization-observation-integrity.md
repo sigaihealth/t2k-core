@@ -24,6 +24,16 @@ using the evidence. Closure and replay also recompute effective reward from
 the current observation set and reject a mismatch with stored assessments,
 including when a legacy observation event lacks a content hash.
 
+Subsequent hardening checks the reverse direction too, before reward assessment,
+episode closure, and replay. If a retained creation event names an observation
+that is missing from the stored episode (deleted or moved), the operation
+fails closed. Without this check, deleting a recorded optional guardrail
+violation could let a new assessment mark the episode complete. The additive
+partial lookup index is applied by the normal reference schema migration;
+there is no backfill or change to existing event hashes. This is not a
+guarantee that an attacker controlling both the database and audit history
+cannot erase evidence; retain the independent event-chain anchor.
+
 A matching legacy score is not proof that the historical observation value
 or provenance is unaltered (different values can yield the same clamped
 score). No backfill or recovery of missing historical content is attempted.
@@ -39,3 +49,14 @@ and observed value without touching event history, detects both separately,
 blocks reward assessment, restores original facts and verifies both again.
 The actual public v0.10.0 cross-version test also verifies legacy-unbound
 reporting and reward-recomputation rejection after a legacy observation edit.
+
+### Episode replay source binding
+
+Replay consumes the state snapshot copied into each episode. A changed copy
+must not become a new passing replay merely because its reward and observation
+receipts still match. The governed-use check compares episode state and learning
+contract to the independently frozen Decision Context, validates its policy and
+creation hash, and matches the context and episode opening receipt identities.
+The frozen-artifact verifier reports invalid episode IDs and orphan opening
+events. These checks do not retroactively attest fields absent from historical
+creation receipts (for example, the episode's external-effect flag).
