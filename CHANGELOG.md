@@ -4,6 +4,22 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
+## [Unreleased]
+
+- Replay no longer passes or fails a candidate on episodes that lack a logged
+  chance. Where candidate and baseline choose different actions, the logged
+  action needs a `behaviorProbability` below 1; otherwise the result is
+  `needs_review`. A missing chance counted as 1, so a worse action could pass
+  only because of how often each action had been used. `contextual_bandit` and
+  `sequential_rl` still reject episodes without any chance.
+  A stored pass of this kind no longer allows a promotion, a staged deployment
+  or a reactivation. Rollback to the version deployed before stays possible.
+- The Postgres lifecycle refuses replay evidence whose stored chance differs
+  from its audit record.
+- The Harborlight example and the starter collect their evidence in a pilot with
+  a random draw. Their estimated improvement is 1.10, not 0.55.
+- See [migration notes](docs/releases/replay-logged-chance.md).
+
 ## [0.12.0-rc.2] — candidate preparation (unpublished)
 
 - Report a dependency or root version range in a form that the compiler does

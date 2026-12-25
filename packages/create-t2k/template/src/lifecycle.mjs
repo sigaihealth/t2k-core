@@ -25,8 +25,9 @@ async function readJson(relativePath) {
     });
   }
 }
-const [manifest, baseline, candidatePolicy, holdout] = await Promise.all([
+const [manifest, pilot, baseline, candidatePolicy, holdout] = await Promise.all([
   readJson("ontology-pack.json"),
+  readJson("policies/pilot.json"),
   readJson("policies/baseline.json"),
   readJson("policies/candidate.json"),
   readJson("episodes/holdout.json"),
@@ -103,7 +104,10 @@ async function persistFixture(fixture, index) {
   );
   const recommendation = await lifecycle.recommend(
     context.contextKey,
-    { recommendationKey: `recommendation:${key}` },
+    {
+      recommendationKey: `recommendation:${key}`,
+      behaviorProbability: fixture.behaviorProbability,
+    },
     actors.proposer
   );
   assert.equal(recommendation.proposedAction, fixture.loggedAction);
@@ -174,19 +178,21 @@ async function persistFixture(fixture, index) {
   );
 }
 
-const behaviorTraining = [
+const pilotTraining = [
   {
     fixtureId: "training-rebalance-01",
     cohort: "training",
-    state: { facts: [{ objectValue: 0.82 }] },
+    state: { facts: [{ objectValue: 0.82 }], pilotDraw: "rebalance_route" },
     loggedAction: "rebalance_route",
+    behaviorProbability: 0.5,
     scalarReward: 0.8,
   },
   {
     fixtureId: "training-rebalance-02",
     cohort: "training",
-    state: { facts: [{ objectValue: 0.74 }] },
+    state: { facts: [{ objectValue: 0.74 }], pilotDraw: "rebalance_route" },
     loggedAction: "rebalance_route",
+    behaviorProbability: 0.5,
     scalarReward: 0.7,
   },
 ];
@@ -196,6 +202,7 @@ const baselineTraining = [
     cohort: "training",
     state: { facts: [{ objectValue: 0.31 }] },
     loggedAction: "hold",
+    behaviorProbability: 1,
     scalarReward: 0,
   },
   {
@@ -203,6 +210,7 @@ const baselineTraining = [
     cohort: "training",
     state: { facts: [{ objectValue: 0.22 }] },
     loggedAction: "hold",
+    behaviorProbability: 1,
     scalarReward: 0.05,
   },
 ];
@@ -224,31 +232,31 @@ try {
     actors.proposer
   );
 
-  const behavior = await createAcceptedVersion(
-    "0.9.0",
-    candidatePolicy.specification
+  const pilotVersion = await createAcceptedVersion(
+    pilot.version,
+    pilot.specification
   );
-  await lifecycle.deployPolicyVersion(policyKey, "0.9.0", actors.reviewer);
-  const behaviorFixtures = [
-    ...behaviorTraining,
-    ...normalizedHoldout.filter((episode) => episode.loggedAction === "rebalance_route"),
+  await lifecycle.deployPolicyVersion(policyKey, pilot.version, actors.reviewer);
+  const pilotFixtures = [
+    ...pilotTraining,
+    ...normalizedHoldout.filter((episode) => episode.state.pilotDraw),
   ];
-  for (const [index, fixture] of behaviorFixtures.entries()) {
+  for (const [index, fixture] of pilotFixtures.entries()) {
     await persistFixture(fixture, index);
   }
 
   const baselineVersion = await createAcceptedVersion(
     baseline.version,
     baseline.specification,
-    behavior.id
+    pilotVersion.id
   );
   await lifecycle.deployPolicyVersion(policyKey, baseline.version, actors.reviewer);
   const baselineFixtures = [
     ...baselineTraining,
-    ...normalizedHoldout.filter((episode) => episode.loggedAction !== "rebalance_route"),
+    ...normalizedHoldout.filter((episode) => !episode.state.pilotDraw),
   ];
   for (const [index, fixture] of baselineFixtures.entries()) {
-    await persistFixture(fixture, behaviorFixtures.length + index);
+    await persistFixture(fixture, pilotFixtures.length + index);
   }
 
   assert.equal(trainingEpisodeIds.length, 4);

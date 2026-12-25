@@ -95,7 +95,7 @@ assert.equal(rootReplay,evaluateReferenceReplayV2);
 assert.match(manifest.t2kReasoningBuild.buildHash,/^[a-f0-9]{64}$/);
 const evaluation={minimumEpisodes:20,minimumImprovement:0,confidenceZ:1.96,minimumCoverage:.2};
 const policy=defaultAction=>({referencePolicy:{rules:[],defaultAction,evaluation}});
-const inputs={baselineSpecification:policy("old"),candidateSpecification:policy("new"),episodes:Array.from({length:20},(_,i)=>({episodeId:"synthetic-"+i,state:{},loggedAction:i%2?"new":"old",scalarReward:i%2?1:-1,learningMode:"supervised_feedback",behaviorProbability:null,guardrailViolation:false}))};
+const inputs={baselineSpecification:policy("old"),candidateSpecification:policy("new"),episodes:Array.from({length:20},(_,i)=>({episodeId:"synthetic-"+i,state:{},loggedAction:i%2?"new":"old",scalarReward:i%2?1:-1,learningMode:"supervised_feedback",behaviorProbability:.5,guardrailViolation:false}))};
 const hashes=hashReferenceReplayV2Inputs(inputs),reviewedBaseline={baselineSpecificationHash:hashes.baselineSpecificationHash,evaluation,reviewArtifactHash:"a".repeat(64)};
 const engineIdentity={packageName:"@t2kai/core",version:manifest.version,buildHash:manifest.t2kReasoningBuild.buildHash};
 const envelope={format:REFERENCE_REPLAY_V2_FORMAT,mode:"strict",...inputs,hashes,reviewedBaseline,reviewedBaselineHash:hashReferenceReplayV2ReviewedBaseline(reviewedBaseline),engineIdentity};

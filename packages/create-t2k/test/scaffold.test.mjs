@@ -84,6 +84,7 @@ test("scaffolds the complete local decision project", async (context) => {
     "package.json",
     "policies/baseline.json",
     "policies/candidate.json",
+    "policies/pilot.json",
     "src/run.mjs",
     "src/lifecycle.mjs",
   ];

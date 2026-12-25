@@ -14,6 +14,7 @@ import {
   type ReferenceRewardEvidenceSample,
   type ReferenceReplayResult,
 } from "./reference-policy.js";
+import { unloggedChanceWarning } from "./reference-replay-warnings.js";
 import {
   evaluateReferenceReward,
   type ReferenceRewardEvaluation,
@@ -903,7 +904,8 @@ interface ReplayEvidence {
 }
 
 type RecordAuditReceipt = { actorType: string; actorId: string; payload: JsonObject };
-type AuthorizationAuditRow = QueryResultRow & { audit_receipts: RecordAuditReceipt[]; recommendation_action: string };
+type AuthorizationAuditRow = QueryResultRow & { audit_receipts: RecordAuditReceipt[]; recommendation_action: string;
+  recommendation_chance: number; computed_chances: JsonValue[] };
 type ObservationAuditRow = QueryResultRow & { audit_receipts: RecordAuditReceipt[] };
 type RecordBindingStatus = "verified" | "legacy_unbound" | "invalid";
 function authorizationBinding(record: ReferenceAuthorizationRecord) {
@@ -925,6 +927,8 @@ function authorizationBindingStatus(row: AuthorizationAuditRow): RecordBindingSt
     if (receipts.length !== 1 || !event || event.actorType !== "human" || event.actorId !== a.authorizedByActorId ||
         event.payload.recommendationId !== a.recommendationId || event.payload.selectedAction !== a.selectedAction ||
         row.recommendation_action !== a.selectedAction) return "invalid";
+    // Replay weights outcomes by this chance, so a later edit of the row must not count.
+    if (row.computed_chances.length !== 1 || row.computed_chances[0] !== row.recommendation_chance) return "invalid";
     if (!Object.hasOwn(event.payload, "authorizationHash")) return "legacy_unbound";
     return event.payload.authorizationHash === authorizationBinding(a) ? "verified" : "invalid";
   } catch { return "invalid"; }
@@ -940,7 +944,9 @@ function observationBindingStatus(row: ObservationAuditRow): RecordBindingStatus
     return event.payload.observationHash === observationBinding(o) ? "verified" : "invalid";
   } catch { return "invalid"; }
 }
-const AUTHORIZATION_AUDIT_SQL = `SELECT a.*,r.proposed_action AS recommendation_action,
+const AUTHORIZATION_AUDIT_SQL = `SELECT a.*,r.proposed_action AS recommendation_action,r.behavior_probability AS recommendation_chance,
+  (SELECT COALESCE(jsonb_agg(e.payload->'behaviorProbability'),'[]'::jsonb)
+   FROM t2k_reference.lifecycle_events e WHERE e.object_type='recommendation' AND e.object_id=r.id AND e.event_type='recommendation_computed') AS computed_chances,
   (SELECT COALESCE(jsonb_agg(jsonb_build_object('actorType',e.actor_type,'actorId',e.actor_id,'payload',e.payload) ORDER BY e.sequence),'[]'::jsonb)
    FROM t2k_reference.lifecycle_events e WHERE e.object_type='authorized_decision' AND e.object_id=a.id AND e.event_type='decision_authorized') AS audit_receipts
   FROM t2k_reference.authorized_decisions a JOIN t2k_reference.recommendations r ON r.id=a.recommendation_id`;
@@ -951,14 +957,14 @@ const OBSERVATION_AUDIT_SQL = `SELECT o.*,
 async function requireAuthorizationBinding(client: PoolClient, authorizationId: string) {
   const result = await client.query<AuthorizationAuditRow>(AUTHORIZATION_AUDIT_SQL + " WHERE a.id=$1",[authorizationId]);
   if (result.rows.length !== 1 || authorizationBindingStatus(result.rows[0]!) === "invalid") {
-    throw new ReferenceLifecycleConflictError("Authorized action no longer matches its recorded human authorization.");
+    throw new ReferenceLifecycleConflictError("Authorized action or its logged chance no longer matches the audit record.");
   }
 }
 async function requireEpisodeRecordBindings(client: PoolClient, ids: string[]) {
   const authorizations = await client.query<AuthorizationAuditRow>(AUTHORIZATION_AUDIT_SQL +
     " WHERE a.id IN (SELECT authorized_decision_id FROM t2k_reference.decision_episodes WHERE id=ANY($1::uuid[]))",[ids]);
   if (authorizations.rows.length !== ids.length || authorizations.rows.some(row => authorizationBindingStatus(row) === "invalid")) {
-    throw new ReferenceLifecycleConflictError("Episode authorized action no longer matches its recorded human authorization.");
+    throw new ReferenceLifecycleConflictError("Episode authorized action or its logged chance no longer matches the audit record.");
   }
   const observations = await client.query<ObservationAuditRow>(OBSERVATION_AUDIT_SQL + " WHERE o.decision_episode_id=ANY($1::uuid[]) ORDER BY o.id",[ids]);
   if (observations.rows.some(row => observationBindingStatus(row) === "invalid")) {
@@ -1802,19 +1808,26 @@ export class PostgresReferenceLifecycle {
           passingCurrentReplay = true;
         }
         // Narrow restorative exception for an actual formerly deployed
-        // pre-floor receipt, not a way to approve a new candidate. Its old
-        // evaluation must be independently recorded before that deployment,
-        // exact evidence and all numeric metrics must still match, both
-        // changed actions must have support, and the ONLY current downgrade
-        // must be the new under-20 sample floor.
-        if (historicalRollback && !Object.hasOwn(metrics, "changedActionSupport") &&
-            metrics.statisticallyWeak === true && replay.statisticallyWeak && replay.status === "needs_review" &&
-            replay.sampleSize === holdout.length && replay.sampleSize < 20 &&
+        // receipt, not a way to approve a new candidate. Its old evaluation
+        // must be independently recorded before that deployment, exact
+        // evidence and all numeric metrics must still match, both changed
+        // actions must have support, and the ONLY current downgrades must be
+        // rules added since: the under-20 sample floor for a pre-floor
+        // receipt, and the logged chance that a changed action now needs.
+        const preFloor = !Object.hasOwn(metrics, "changedActionSupport") &&
+          metrics.statisticallyWeak === true && replay.statisticallyWeak &&
+          replay.sampleSize === holdout.length && replay.sampleSize < 20;
+        const unloggedChances = replay.episodeResults.filter((episode) =>
+          episode.candidateAction !== episode.baselineAction && episode.behaviorProbability === 1).length;
+        if (historicalRollback && replay.status === "needs_review" &&
+            (preFloor || (unloggedChances > 0 && !replay.statisticallyWeak)) &&
             replay.changedActionSupport.length > 0 && replay.changedActionSupport.every(slice => slice.sufficient)) {
-          const legacy = { ...legacyMetrics, status: "passed", warnings: legacyMetrics.warnings.map(warning =>
-            warning === "Fewer than 20 held-out episodes: treat this estimate as directional evidence, not statistical generalization; this sample cannot authorize promotion."
-              ? "Fewer than 20 held-out episodes: treat this estimate as directional evidence, not statistical generalization."
-              : warning) };
+          const legacy = { ...expected, status: "passed", warnings: expected.warnings
+            .filter(warning => warning !== unloggedChanceWarning(unloggedChances, replay.actionChanges))
+            .map(warning =>
+              warning === "Fewer than 20 held-out episodes: treat this estimate as directional evidence, not statistical generalization; this sample cannot authorize promotion."
+                ? "Fewer than 20 held-out episodes: treat this estimate as directional evidence, not statistical generalization."
+                : warning) };
           if (semanticHash(legacy) === semanticHash(metrics)) passingHistoricalWeakReplay = true;
         }
       }

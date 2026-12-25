@@ -562,7 +562,19 @@ Replay reports action coverage, paired confidence bounds, low-sample warnings,
 and guardrail violations. It rejects blank episode IDs and both duplicate and
 conflicting reuse of an episode ID, so repeated evidence cannot inflate sample
 size or confidence. It does not invent outcomes for actions missing from the
-log. For standalone and MCP replay, each evaluation gate is at least as
+log.
+
+Each episode in which candidate and baseline choose different actions needs
+`behaviorProbability`: the chance with which a random draw chose the logged
+action, below 1. Without it the result is `needs_review`, because the estimate
+would mix how good an action was with how often it was used.
+`contextual_bandit` and `sequential_rl` episodes without any chance are
+rejected. A share counted afterwards is not such a chance. To collect this
+evidence, run a pilot policy that follows a random draw recorded in the state,
+and keep the draw out of the two policies you compare. See the
+[migration notes](../../docs/releases/replay-logged-chance.md).
+
+For standalone and MCP replay, each evaluation gate is at least as
 strict as both baseline and challenger, with a warning naming effective gates
 when the candidate attempted to weaken them. Persisted review additionally
 requires independently authenticated and held-out evidence.
@@ -650,6 +662,12 @@ Log `behaviorProbability` for every `contextual_bandit` and `sequential_rl`
 recommendation. Explicitly supply 1 for a known deterministic action.
 Historical recommendations with a stored 1 and no record of explicit logging
 are ineligible for those modes. Keep the original observations and scores.
+
+In every learning mode, episodes in which the candidate changes the action
+support a pass only with a logged chance below 1. The Postgres lifecycle also
+compares that chance with its audit record. Stored passes without one no longer
+allow a promotion, a staged deployment or a reactivation. Rollback to the exact
+version deployed before stays possible.
 
 Training and held-out episodes must have compatible units, the same reward
 specification and learning mode, and a current assessment bound to their

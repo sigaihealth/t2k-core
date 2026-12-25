@@ -1,5 +1,5 @@
-/** Explicit versioned reference replay contract. The v1 evaluator is retained
- * unchanged: strict v2 gates before calling it, so equal baseline/candidate
+/** Explicit versioned reference replay contract. The v1 evaluator does the
+ * arithmetic: strict v2 gates before calling it, so equal baseline/candidate
  * gates have exactly the same numerical semantics. No approval or activation. */
 import { canonicalJson, semanticHash } from "./compiler.js";
 import { isProxy } from "node:util/types";

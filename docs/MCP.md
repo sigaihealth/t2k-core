@@ -77,7 +77,10 @@ operations.
    integrations should use `evidenceMode: "strict"` and provide the
    method-specific evidence references.
 5. Call `evaluate_reference_replay` with disjoint held-out episodes before a
-   human considers promotion.
+   human considers promotion. Where the two policies choose different actions,
+   give the logged action's `behaviorProbability`, below 1. Without it the
+   result is `needs_review`. `contextual_bandit` and `sequential_rl` episodes
+   without any `behaviorProbability` are rejected.
 
 For an integration workflow, call `map_governed_source_record` for each
 caller-supplied immutable envelope, then pass the complete results and an

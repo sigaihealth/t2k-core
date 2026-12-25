@@ -9,6 +9,8 @@ import {execFileSync} from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
+import {isDeepStrictEqual} from "node:util";
+import {withLoggedChanceRule} from "./logged-chance-rule.mjs";
 import {reasoningBuildManifest,verifyReasoningBuild} from "../packages/core/scripts/reasoning-build.mjs";
 import {evaluateReferenceReplay as coreReplay} from "../packages/core/dist/reference-policy.js";
 import {evaluateReferenceReplayV2,hashReferenceReplayV2Inputs,hashReferenceReplayV2ReviewedBaseline} from "../packages/core/dist/reference-replay-v2.js";
@@ -112,11 +114,20 @@ const knownStrict={
  "strict-legacy-baseline":"baseline_below_floor",
  "explicit-legacy-baseline":"baseline_below_floor"
 };
+// The pinned cases log no chance. Core now holds back these three verdicts; every other outcome stays as pinned.
+const loggedChanceCorrections={"supported-20":"needs_review","adverse-candidate":"needs_review","threshold-equality":"needs_review"};
+const corrected=(run,c)=>run.status==="error"?run:{...run,result:withLoggedChanceRule(run.result,c.value.episodes)};
 const rows=cases.map(c=>{
- const studio=legacyRun(studioReplay,c),core=legacyRun(coreReplay,c),strict=v2Run(c,"strict"),legacy=v2Run(c,"legacy_diagnostic");
- if(stableReplay)assert.deepEqual(core,legacyRun(stableReplay,c),c.id+" exact published stable v1 result changed");
+ const originalStudio=legacyRun(studioReplay,c),studio=corrected(originalStudio,c),core=legacyRun(coreReplay,c),strict=v2Run(c,"strict"),legacy=v2Run(c,"legacy_diagnostic");
+ let stable=null;
+ if(stableReplay){
+   stable=legacyRun(stableReplay,c);
+   assert.deepEqual(core,corrected(stable,c),c.id+" published stable v1 result changed beyond the logged-chance rule");
+   const logged={...c,value:{...c.value,episodes:c.value.episodes.map(e=>({...e,behaviorProbability:e.behaviorProbability??.5}))}};
+   assert.deepEqual(legacyRun(coreReplay,logged),legacyRun(stableReplay,logged),c.id+" published stable v1 result changed with logged chances");
+ }
  const originalStatus=x=>x.status==="error"?"error":x.result.status;
- assert.deepEqual([originalStatus(studio),originalStatus(core)],c.expected,c.id+" original corpus changed");
+ assert.deepEqual([originalStatus(originalStudio),originalStatus(core)],[c.expected[0],loggedChanceCorrections[c.id]??c.expected[1]],c.id+" original corpus changed");
  const rawParity=studio.status==="error"&&core.status==="error"?true:studio.status==="evaluated"&&core.status==="evaluated"&&close(project(studio.result),project(core.result));
  assert.equal(rawParity,!c.difference,c.id+" unexpected v1 comparison");
  const classification=knownStrict[c.id]??(core.status==="error"?"malformed_input":"same_declared_math");
@@ -139,14 +150,15 @@ const rows=cases.map(c=>{
    assert.equal(legacy.result.legacyVerdict,core.result.status);
    assert.equal(legacy.result.authorization,"not_authorized");
  }else{assert.equal(legacy.status,"rejected",c.id);assert(["invalid_json","invalid_evidence","replay_rejected"].includes(legacy.code),c.id+" diagnostic malformed reason");}
- return {id:c.id,originalStudio:originalStatus(studio),originalCore:originalStatus(core),originalNumericalParity:rawParity,classification,
+ return {id:c.id,originalStudio:originalStatus(originalStudio),originalCore:originalStatus(core),originalNumericalParity:rawParity,classification,
+   stablePublicV1:stable&&(isDeepStrictEqual(core,stable)?"identical":originalStatus(core)===originalStatus(stable)?"warning_added":"held_back"),
    strict:strict.status==="evaluated"?{status:strict.result.numericalVerdict,eligibleForReview:strict.result.eligibleForReview,authorization:strict.result.authorization,reportHash:strict.result.resultHash}:{status:"rejected",code:strict.code},
    strictNumericalParity,legacy:legacy.status==="evaluated"?{status:legacy.result.legacyVerdict,eligibleForReview:false,authorization:legacy.result.authorization,reportHash:legacy.result.resultHash}:{status:"rejected",code:legacy.code}};
 });
 assert.equal(rows.length,17);assert.equal(rows.filter(x=>!x.originalNumericalParity).length,3);
 const result={format:"t2k.reference-replay-v2-differential.v1",scope:"Exact synthetic pure corpus; no persisted evidence adapter, authority, history rewrite, release or operational evaluation.",
  studioSourceCommit,studioComparisonArtifact:frozen?"frozen_compiled_inventory":"pinned_source_checkout",studioDistInventorySha256,studioDistSha256:sha(await fs.readFile(studioModule)),reviewedCaseHash,coreLocalBuildIdentity:engineIdentity,
- stablePublicIdentity,stablePublicV1ExactParity:stableReplay?rows.length:null,
- caseCount:rows.length,knownV1Differences:3,strictClassified:rows.length,unexplainedDifferences:0,strictNumericalParity:rows.filter(x=>x.strictNumericalParity===true).length,
+ stablePublicIdentity,stablePublicV1:stableReplay?Object.fromEntries(["identical","warning_added","held_back"].map(kind=>[kind,rows.filter(x=>x.stablePublicV1===kind).length])):null,
+ caseCount:rows.length,knownV1Differences:3,loggedChanceCorrections,strictClassified:rows.length,unexplainedDifferences:0,strictNumericalParity:rows.filter(x=>x.strictNumericalParity===true).length,
  rejectedStrict:rows.filter(x=>x.strict.status==="rejected").length,legacyEligible:0,rows};
 console.log(JSON.stringify({...result,reportHash:sha(JSON.stringify(result))},null,2));

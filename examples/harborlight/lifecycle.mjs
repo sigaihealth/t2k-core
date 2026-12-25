@@ -52,7 +52,22 @@ const evaluation = {
   confidenceZ: 1.96,
   minimumCoverage: 0.2,
 };
-const behaviorSpecification = {
+// Under high pressure the pilot follows a random draw that the state records.
+// The policies that replay compares must not read that draw.
+const pilotSpecification = {
+  referencePolicy: {
+    rules: ["authorize_overtime", "rebalance_route"].map((action) => ({
+      all: [
+        { path: "facts.0.objectValue", operator: "gte", value: 0.6 },
+        { path: "pilotDraw", operator: "eq", value: action },
+      ],
+      action,
+    })),
+    defaultAction: "hold",
+    evaluation,
+  },
+};
+const candidateSpecification = {
   referencePolicy: {
     rules: [
       {
@@ -77,7 +92,7 @@ const baselineSpecification = {
   },
 };
 
-const behaviorFixtures = [
+const pilotFixtures = [
   { cohort: "training", pressure: 0.82, action: "rebalance_route", rate: 0.72 },
   { cohort: "training", pressure: 0.74, action: "rebalance_route", rate: 0.68 },
   ...Array.from({ length: 6 }, (_, index) => ({
@@ -86,16 +101,16 @@ const behaviorFixtures = [
     action: "rebalance_route",
     rate: 0.8,
   })),
-];
-const baselineFixtures = [
-  { cohort: "training", pressure: 0.31, action: "hold", rate: 0.4 },
-  { cohort: "training", pressure: 0.22, action: "hold", rate: 0.42 },
   ...Array.from({ length: 10 }, (_, index) => ({
     cohort: "holdout",
     pressure: 0.61 + index * 0.01,
     action: "authorize_overtime",
     rate: 0.2,
   })),
+].map((fixture) => ({ ...fixture, behaviorProbability: 0.5 }));
+const baselineFixtures = [
+  { cohort: "training", pressure: 0.31, action: "hold", rate: 0.4 },
+  { cohort: "training", pressure: 0.22, action: "hold", rate: 0.42 },
   ...Array.from({ length: 4 }, (_, index) => ({
     cohort: "holdout",
     pressure: 0.21 + index * 0.03,
@@ -140,7 +155,10 @@ async function persistEpisode(fixture, index) {
       contextKey: `context:${key}`,
       question: decisionTemplate.question,
       decisionType: runtimeDecisionType,
-      stateSnapshot: { facts: [{ objectValue: fixture.pressure }] },
+      stateSnapshot: {
+        facts: [{ objectValue: fixture.pressure }],
+        ...(fixture.behaviorProbability ? { pilotDraw: fixture.action } : {}),
+      },
       objective: { maximize: decisionTemplate.successMeasure },
       constraints: decisionTemplate.policies,
       requiredAuthority: { role: decisionTemplate.authority },
@@ -150,7 +168,10 @@ async function persistEpisode(fixture, index) {
   );
   const recommendation = await lifecycle.recommend(
     context.contextKey,
-    { recommendationKey: `recommendation:${key}` },
+    {
+      recommendationKey: `recommendation:${key}`,
+      behaviorProbability: fixture.behaviorProbability,
+    },
     proposer
   );
   assert.equal(recommendation.proposedAction, fixture.action);
@@ -235,20 +256,20 @@ try {
     proposer
   );
 
-  const behaviorVersion = await createAcceptedVersion("0.9.0", behaviorSpecification);
+  const pilotVersion = await createAcceptedVersion("0.9.0", pilotSpecification);
   await lifecycle.deployPolicyVersion(policyKey, "0.9.0", reviewer);
-  for (const [index, fixture] of behaviorFixtures.entries()) {
+  for (const [index, fixture] of pilotFixtures.entries()) {
     await persistEpisode(fixture, index);
   }
 
   const baselineVersion = await createAcceptedVersion(
     "1.0.0",
     baselineSpecification,
-    behaviorVersion.id
+    pilotVersion.id
   );
   await lifecycle.deployPolicyVersion(policyKey, "1.0.0", reviewer);
   for (const [index, fixture] of baselineFixtures.entries()) {
-    await persistEpisode(fixture, behaviorFixtures.length + index);
+    await persistEpisode(fixture, pilotFixtures.length + index);
   }
 
   assert.equal(trainingEpisodeIds.length, 4);
@@ -261,7 +282,7 @@ try {
       policyKey,
       sourcePolicyVersionId: baselineVersion.id,
       proposedPolicyVersion: "1.1.0",
-      proposedSpecification: behaviorSpecification,
+      proposedSpecification: candidateSpecification,
       trainingEpisodeIds,
       rationale: "Training evidence supports route rebalancing under pressure.",
     },

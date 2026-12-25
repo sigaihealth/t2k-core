@@ -38,6 +38,12 @@ context -> recommendation -> human authorization -> execution receipt
         -> human promotion -> exact rollback
 ```
 
+The evidence comes from a pilot. When pressure is high, `policies/pilot.json`
+follows a random draw that is recorded in the state as `pilotDraw`. Each action
+has a chance of 0.5, logged as `behaviorProbability`. Without such a chance, the
+estimate mixes how good an action was with how often it was used. Do not let the
+baseline or the candidate read the draw.
+
 The actors who propose, evaluate, promote, and roll back are deliberately
 separate synthetic identities. The event ledger is hash-chained and append-only.
 In production, authenticate those actor IDs and enforce organization roles in
@@ -75,6 +81,8 @@ mutation modes.
 - Change current facts in `decision-context.json`.
 - Change executable rules in `policies/*.json` and bump the policy `version`.
 - Add observed outcomes to `episodes/holdout.json` without reusing training data.
+  Give each its `behaviorProbability`: the chance with which the logged
+  action was drawn, or 1 if it was certain.
 - Change concepts or decision contracts in `ontology-pack.json` and bump
   `ontologyVersion`.
 

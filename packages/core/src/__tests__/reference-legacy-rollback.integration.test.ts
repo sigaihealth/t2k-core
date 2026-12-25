@@ -4,13 +4,16 @@ import {describe,it,expect} from "vitest";
 import {PostgresReferenceLifecycle} from "../reference-postgres.js";
 import type {DecisionLearningContract,RewardDimensionSpec} from "../types.js";
 
-// Isolated cross-version acceptance test. Build the actual public v0.10.0
-// source at b9def57 and provide its reference-postgres.js entrypoint plus
-// a NEW disposable database, distinct from the normal integration DB.
+// Isolated cross-version acceptance tests. Provide the reference-postgres.js
+// entrypoint of the actual public v0.10.0 (source b9def57) or v0.11.0 and, for
+// each, a NEW disposable database, distinct from the normal integration DB.
 // No fabricated prior pass, audit event or deployment is inserted.
-const legacyEntry=process.env.T2K_LEGACY_CORE_ENTRYPOINT;
-const databaseUrl=process.env.T2K_LEGACY_TEST_DATABASE_URL;
-const integration=legacyEntry&&databaseUrl?describe:describe.skip;
+// Both runtimes passed changed actions without a logged chance; 0.10 also
+// passed fewer than 20 episodes.
+const runtimes=[
+  {name:"0.10",weak:true,episodesPerAction:6,entry:process.env.T2K_LEGACY_CORE_ENTRYPOINT,databaseUrl:process.env.T2K_LEGACY_TEST_DATABASE_URL},
+  {name:"0.11",weak:false,episodesPerAction:12,entry:process.env.T2K_PRIOR_CORE_ENTRYPOINT,databaseUrl:process.env.T2K_PRIOR_TEST_DATABASE_URL},
+];
 const proposer={actorType:"agent",actorId:"fixture:proposer"} as const;
 const reviewer={actorType:"human",actorId:"fixture:reviewer"} as const;
 const evaluator={actorType:"human",actorId:"fixture:evaluator"} as const;
@@ -24,10 +27,10 @@ const spec=(action:string)=>({referencePolicy:{rules:[],defaultAction:action,eva
 const learningContract:DecisionLearningContract={mode:"supervised_feedback",stateSchema:{type:"object"},actionSchema:{type:"string",enum:["a","b"]},
   rewardSpec,observationSchedule:["1d"],terminalConditions:["observation_complete"],explorationPolicy:{enabled:false},safetyConstraints:["internal"],
   promotionCriteria:{minimumEpisodes:4,minimumCoverage:0.2,minimumImprovement:0.05}};
-integration("Actual public 0.10 → protected candidate restorative rollback",()=>{
-  it("restores the exact previously deployed weak legacy candidate without permitting a new weak pass",async()=>{
-    if(!legacyEntry||!databaseUrl)throw Error("Disposable cross-version fixture missing");
-    const oldModule=await import(/* @vite-ignore */ pathToFileURL(legacyEntry).href) as {PostgresReferenceLifecycle:typeof PostgresReferenceLifecycle};
+for(const {name,weak,episodesPerAction,entry,databaseUrl} of runtimes)(entry&&databaseUrl?describe:describe.skip)(`Actual public ${name} → protected candidate restorative rollback`,()=>{
+  it("restores the exact previously deployed legacy candidate without permitting a new pass on the same evidence",async()=>{
+    if(!entry||!databaseUrl)throw Error("Disposable cross-version fixture missing");
+    const oldModule=await import(/* @vite-ignore */ pathToFileURL(entry).href) as {PostgresReferenceLifecycle:typeof PostgresReferenceLifecycle};
     const pool=new Pool({connectionString:databaseUrl});
     const old=new oldModule.PostgresReferenceLifecycle({pool});
     const next=new PostgresReferenceLifecycle({pool});
@@ -45,10 +48,10 @@ integration("Actual public 0.10 → protected candidate restorative rollback",()
         await old.deployPolicyVersion(policyKey,v,reviewer);
         return proposed;
       };
-      const episode=async(key:string,action:string,observedValue:number)=>{
+      const episode=async(key:string,action:string,observedValue:number,behaviorProbability?:number)=>{
         const context=await old.createDecisionContext({contextKey:"context:"+key,question:"Synthetic action",decisionType:policyKey,
           stateSnapshot:{fixture:true},objective:{},learningContract},proposer);
-        const recommendation=await old.recommend(context.contextKey,{recommendationKey:"recommend:"+key},proposer);
+        const recommendation=await old.recommend(context.contextKey,{recommendationKey:"recommend:"+key,behaviorProbability},proposer);
         expect(recommendation.proposedAction).toBe(action);
         const authorization=await old.authorizeRecommendation(recommendation.id,{rationale:"Independent internal fixture",conditions:[{executionEffect:"internal"}]},reviewer);
         const row=await old.openEpisode({episodeKey:"episode:"+key,contextKey:context.contextKey,authorizedDecisionId:authorization.id,externalEffect:false},proposer);
@@ -61,33 +64,39 @@ integration("Actual public 0.10 → protected candidate restorative rollback",()
       const a=await version("1.0.0","a");
       const training=[await episode("training","a",1.5)];
       const legacy:string[]=[],modern:string[]=[];
-      for(let i=0;i<6;i++)legacy.push(await episode("legacy-a-"+i,"a",1.9));
-      for(let i=0;i<12;i++)modern.push(await episode("modern-a-"+i,"a",0.1));
+      for(let i=0;i<episodesPerAction;i++)legacy.push(await episode("legacy-a-"+i,"a",1.9));
+      for(let i=0;i<12;i++)modern.push(await episode("modern-a-"+i,"a",0.1,0.5));
       const b=await version("1.1.0","b",a.id);
-      for(let i=0;i<6;i++)legacy.push(await episode("legacy-b-"+i,"b",0.1));
-      for(let i=0;i<12;i++)modern.push(await episode("modern-b-"+i,"b",1.9));
+      for(let i=0;i<episodesPerAction;i++)legacy.push(await episode("legacy-b-"+i,"b",0.1));
+      for(let i=0;i<12;i++)modern.push(await episode("modern-b-"+i,"b",1.9,0.5));
       await next.migrate();
       const attempted=await next.createCandidate({candidateKey:"weak-new",policyKey,sourcePolicyVersionId:b.id,proposedPolicyVersion:"1.1.1",
         proposedSpecification:spec("a"),trainingEpisodeIds:training,rationale:"Check modern weak floor."},proposer);
       const integrity=await next.verifyFrozenArtifacts();
       expect(integrity.valid).toBe(true);
-      expect(integrity.fullyBound).toBe(false);
-      expect(integrity.legacyUnboundObservationIds.length).toBeGreaterThan(0);
+      expect(integrity.fullyBound).toBe(!weak);
+      expect(integrity.legacyUnboundObservationIds.length>0).toBe(weak);
       const changed=(await pool.query("SELECT id,observed_value FROM t2k_reference.episode_observations WHERE decision_episode_id=$1",[legacy[0]])).rows[0]!;
       await pool.query("UPDATE t2k_reference.episode_observations SET observed_value='0.1'::jsonb WHERE id=$1",[changed.id]);
       try {
-        await expect(next.evaluateCandidate(attempted.id,{evaluationKey:"tampered-legacy",holdoutEpisodeIds:legacy},evaluator)).rejects.toThrow(/no longer reproduce/);
+        await expect(next.evaluateCandidate(attempted.id,{evaluationKey:"tampered-legacy",holdoutEpisodeIds:legacy},evaluator)).rejects.toThrow(/no longer (reproduce|matches)/);
       } finally { await pool.query("UPDATE t2k_reference.episode_observations SET observed_value=$2::jsonb WHERE id=$1",[changed.id,JSON.stringify(changed.observed_value)]); }
-      const weak=await next.evaluateCandidate(attempted.id,{evaluationKey:"weak-new",holdoutEpisodeIds:legacy},evaluator);
-      expect(weak.metrics.statisticallyWeak).toBe(true);
-      expect(weak.lifecycleStatus).not.toBe("passed");
+      const attemptedReplay=await next.evaluateCandidate(attempted.id,{evaluationKey:"weak-new",holdoutEpisodeIds:legacy},evaluator);
+      expect(attemptedReplay.metrics.statisticallyWeak).toBe(weak);
+      expect(attemptedReplay.lifecycleStatus).toBe("needs_review");
       await expect(next.promoteCandidate(attempted.id,{reviewRationale:"Must not pass."},promoter)).rejects.toThrow(/passing evaluation/);
+      // An old pass that was approved but never deployed gets no exception.
+      const undeployed=await old.createCandidate({candidateKey:"old-undeployed",policyKey,sourcePolicyVersionId:b.id,proposedPolicyVersion:"1.1.2",
+        proposedSpecification:spec("a"),trainingEpisodeIds:training,rationale:"Actual old runtime."},proposer);
+      expect((await old.evaluateCandidate(undeployed.id,{evaluationKey:"old-undeployed",holdoutEpisodeIds:legacy},evaluator)).lifecycleStatus).toBe("passed");
+      const staged=await old.promoteCandidate(undeployed.id,{reviewRationale:"Approved, not deployed.",deploy:false},promoter);
+      await expect(next.deployPromotion(staged.promotion.id,reviewer)).rejects.toThrow(/verified against the current replay evaluator/);
       const oldCandidate=await old.createCandidate({candidateKey:"actual-old-candidate",policyKey,sourcePolicyVersionId:b.id,proposedPolicyVersion:"1.2.0",
         proposedSpecification:spec("a"),trainingEpisodeIds:training,rationale:"Actual old runtime."},proposer);
       const oldEvaluation=await old.evaluateCandidate(oldCandidate.id,{evaluationKey:"actual-old-replay",holdoutEpisodeIds:legacy},evaluator);
-      expect(oldEvaluation.metrics.statisticallyWeak).toBe(true);
+      expect(oldEvaluation.metrics.statisticallyWeak).toBe(weak);
       expect(oldEvaluation.lifecycleStatus).toBe("passed");
-      expect(oldEvaluation.metrics).not.toHaveProperty("changedActionSupport");
+      expect(Object.hasOwn(oldEvaluation.metrics,"changedActionSupport")).toBe(!weak);
       const prior=await old.promoteCandidate(oldCandidate.id,{reviewRationale:"Actual historic approval."},promoter);
       const contender=await next.createCandidate({candidateKey:"new-supported",policyKey,sourcePolicyVersionId:prior.policyVersion.id,proposedPolicyVersion:"1.3.0",
         proposedSpecification:spec("b"),trainingEpisodeIds:training,rationale:"New supported challenger."},proposer);
