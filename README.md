@@ -47,26 +47,43 @@ network, private packs, and customer data are separate products.
   for opt-in lifecycle writes, four non-mutating integration tools, and no
   agent-accessible human-governance transitions.
 
-## Current release: stable 0.11 and replay v2 candidate
+## Current release: 0.12
 
-The verified stable cohort is Core **0.11.0**, MCP **0.6.0**, and
-create-t2k **0.7.0**. This source checkout stages the next coordinated
-candidate, Core **0.12.0-rc.3**, MCP **0.7.0-rc.3**, and create-t2k
-**0.8.0-rc.3**, with exact Core candidate pins in both dependent packages and
-both scaffold profiles. The candidate is not yet published or accepted by
-Studio. Reference replay v2 is additive, non-authorizing and requires a
-complete reviewed baseline contract; v1 receipt semantics are unchanged.
-See the [candidate notes](docs/releases/0.12.0-rc.3.md) and
-[stable release notes](docs/releases/0.11.0.md).
+| Package | Version |
+| --- | --- |
+| `@t2kai/core` | 0.12.0 |
+| `@t2kai/mcp` | 0.7.0 |
+| `create-t2k` | 0.8.0 |
 
-### Core 0.10 stable release
+MCP and both generated project types pin Core 0.12.0 exactly. New since 0.11:
+
+- **Replay needs logged chances.** Where two policies choose different actions,
+  the logged action needs the chance with which it was drawn, below 1. Without
+  it the result is `needs_review`. Before, a worse action could pass only
+  because of how often each action had been used.
+- **A graph function can require a link.** A missing link then gives
+  `needs_review`. Before, the entity dropped out of an answer that looked
+  complete.
+- **Strict replay receipts** (experimental). `@t2kai/core/reference-replay-v2`
+  binds a result to its evidence, the reviewed baseline and the stated build.
+- The compiler names a version range that it cannot read, and OWL lineage
+  follows up to 66 transitive links instead of 21.
+
+Read the [upgrade notes](docs/releases/0.12.0.md) before you replay stored
+evaluations or run accepted graph functions on this version. If npm does not
+offer 0.12.0 yet, its release tags are still outstanding. Use 0.11.0 until then.
+
+### Earlier releases
+
+Core 0.11.0 adds `@t2kai/core/answer`, `@t2kai/core/composite-answer` and
+`@t2kai/core/shadow-review`: answers with receipts that can be replayed, and an
+offline review of a candidate policy. See the
+[upgrade notes](docs/releases/0.11.0.md).
 
 Core 0.10.0 adds `@t2kai/core/owl-lineage`. Follow an inferred fact
 through intermediate conclusions to its supporting assertions and
 schema, replay a report, and compare the effects of a graph edit.
 See the [worked example](docs/releases/0.10.0.md).
-
-### Earlier releases
 
 Core 0.9.0 adds `@t2kai/core/owl-proofs`. Generate SPARQL proof queries
 from OWL property chains and validate the returned paths against an
@@ -89,10 +106,10 @@ replaying stored assessments or reusing accepted graph functions.
 
 ## Quick Start
 
-Requirements: Node.js 20.10 or newer and npm. The following commands use the verified stable cohort. To try replay v2, follow the candidate notes after its separate registry verification.
+Requirements: Node.js 20.10 or newer and npm.
 
 ```bash
-npx create-t2k@0.7.0 my-decision-loop
+npx create-t2k@0.8.0 my-decision-loop
 cd my-decision-loop
 npm start
 ```
@@ -116,7 +133,7 @@ to delete the disposable lifecycle data.
 Generate a governed integration-hub project instead:
 
 ```bash
-npx create-t2k@0.7.0 my-integration-hub --profile integration-hub
+npx create-t2k@0.8.0 my-integration-hub --profile integration-hub
 cd my-integration-hub
 npm start
 ```
@@ -216,14 +233,14 @@ walkthrough and safe experiment rules.
 
 ## Connect an MCP Host
 
-After verified stable publication, connect an MCP host without a database or credentials:
+Connect an MCP host without a database or credentials:
 
 ```json
 {
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.6.0"]
+      "args": ["-y", "@t2kai/mcp@0.7.0"]
     }
   }
 }
@@ -241,15 +258,12 @@ persistence or agent writes.
 
 ## Install the Packages
 
-**The commands below install the verified 0.11.0 stable cohort.** The 0.12.0 replay v2 candidate requires separate registry verification and host acceptance. The [stable migration notes](docs/releases/0.11.0.md) describe exact coordinated pins and preserved receipts.
-
-
 The canonical npm package is `@t2kai/core`. The namespace mirrors `t2k.ai`;
 the shorter `@t2k` namespace belongs to an unrelated npm user.
 
 ```bash
-npm install @t2kai/core@0.11.0
-npm install @t2kai/mcp@0.6.0
+npm install @t2kai/core@0.12.0
+npm install @t2kai/mcp@0.7.0
 ```
 
 ```ts
@@ -267,7 +281,7 @@ import { compileOntologyPackSet } from "@t2kai/core/compiler";
 import { PostgresReferenceLifecycle } from "@t2kai/core/postgres";
 ```
 
-`@t2kai/core@0.11.0` includes the governed source-mapping,
+`@t2kai/core@0.12.0` includes the governed source-mapping,
 canonical-reconciliation, entity-resolution, and purpose-access exports plus
 the persisted reconciliation review and lineage path documented in the core
 guide.

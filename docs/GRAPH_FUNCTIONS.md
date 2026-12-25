@@ -22,8 +22,9 @@ dispatch outcomes.
 ## API
 
 The subpath was introduced in Core 0.5.0 and extended with entity distinctness
-in Core 0.6.0 and opt-in exact evidence claim sets in Core 0.7.0. Install it with
-`npm install @t2kai/core@0.10.0`; it was not present in 0.4.4. Its experimental
+in Core 0.6.0, opt-in exact evidence claim sets in Core 0.7.0 and required links
+in Core 0.12.0. Install it with
+`npm install @t2kai/core@0.12.0`; it was not present in 0.4.4. Its experimental
 status and capability limits remain explicit within the stable package. Review the
 [upgrade notes](releases/0.8.0.md) before migrating existing receipts.
 
@@ -157,7 +158,7 @@ fails execution rather than returning a truncated answer. The introduction of
 distinct preserved the hashes of programs without that operator. See the
 receipt corrections below when revalidating a newer executable build.
 
-### Required links (unreleased)
+### Required links (Core 0.12.0)
 
 A traversal follows the links that exist. An entity without one drops out of
 the answer, and the result can be `complete` without it. That is right for
@@ -209,7 +210,7 @@ Accepted, current positive claims with source evidence establish property values
 Unaccepted, missing, stale, or unsupported property values produce `needs_review`.
 So do unaccepted, stale, or unsupported links that a function follows. If a later
 step drops the row, its open questions go with it. Only a
-[required step](#required-links-unreleased) without an established link keeps
+[required step](#required-links-core-0120) without an established link keeps
 them, and only there does a missing link produce `needs_review`. Conflicting
 accepted values and active disputes also remain unresolved. Negative property
 claims do not invent a positive value. A current supported negative relation can

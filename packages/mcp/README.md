@@ -6,7 +6,9 @@ reconcile supplied evidence, propose reversible entity links, evaluate
 purpose-limited access and policies, and optionally inspect or write a local
 governed lifecycle.
 
-Node.js 20.10 or newer is required. This candidate pins Core 0.12.0-rc.3 exactly. The 0.6.0 commands below use the verified stable MCP with Core 0.11.0. Use candidate MCP 0.7.0-rc.3 only after separate registry verification. Hosted Studio candidate acceptance is not established.
+Node.js 20.10 or newer is required. MCP 0.7.0 pins `@t2kai/core@0.12.0` exactly.
+Its replay tool returns `needs_review` where a changed action has no logged
+chance. See the [upgrade notes](../../docs/releases/0.12.0.md).
 
 ## Start in the Safe Default Mode
 
@@ -17,7 +19,7 @@ Use this standard MCP host configuration:
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.6.0"]
+      "args": ["-y", "@t2kai/mcp@0.7.0"]
     }
   }
 }
@@ -110,7 +112,7 @@ Set `T2K_DATABASE_URL` to expose lifecycle inspection without enabling writes:
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.6.0"],
+      "args": ["-y", "@t2kai/mcp@0.7.0"],
       "env": {
         "T2K_DATABASE_URL": "postgresql://postgres:postgres@127.0.0.1:5432/t2k",
         "T2K_MCP_AUTO_MIGRATE": "true"

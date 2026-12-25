@@ -4,7 +4,17 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
-## [0.12.0-rc.3] — candidate preparation (unpublished)
+## [0.12.0] — stable release
+
+- Core 0.12.0, MCP 0.7.0 and create-t2k 0.8.0 follow the three candidates below,
+  which list what is new since 0.11.0. MCP and both generated project types pin
+  Core 0.12.0 exactly. Its executable files are those of 0.12.0-rc.3.
+- The package READMEs no longer call a published version a draft or candidate.
+- The registry check knows which version each npm channel has to keep, and stops
+  at a version that it does not know.
+- See the [upgrade notes](docs/releases/0.12.0.md).
+
+## [0.12.0-rc.3] — published candidate
 
 - Replay no longer passes or fails a candidate on episodes that lack a logged
   chance. Where candidate and baseline choose different actions, the logged
@@ -25,7 +35,7 @@ rules in the versioned specification.
   out, and the result could be `complete` and empty. Functions without the
   option keep their hashes and results. Generation offers it for the new
   capability `required_link`. See
-  [required links](docs/GRAPH_FUNCTIONS.md#required-links-unreleased).
+  [required links](docs/GRAPH_FUNCTIONS.md#required-links-core-0120).
 - Required links also refuse older but still-current opposing or unsourced accepted claims.
 
 ## [0.12.0-rc.2] — published candidate

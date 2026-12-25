@@ -53,9 +53,8 @@ const accepted = verifyAnswerReceipt(trustedInput, JSON.parse(JSON.stringify(rec
 The first fixtures cover field-service dispatch with a deterministic count,
 missing/stale/conflicting facts and a separate synthetic dental inverse relation
 with omitted proof and changed snapshot tests. This is an additive local
-prototype originally based on Core 0.10.0, introduced in the separately
-versioned 0.11.0-rc.2 candidate and carried forward in the 0.11.0 stable
-release draft. Hosted acceptance is not established by this draft. Remaining work: domain-independent
+prototype originally based on Core 0.10.0 and part of stable Core since
+0.11.0. Remaining work: domain-independent
 multi-step answer plan (including composable graph/OWL and dimension-checked
 business calculations), robust trusted source assertions and provider-specific
 retrieval selection/coverage, durable snapshots and signatures, public

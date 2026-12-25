@@ -1,4 +1,4 @@
-# Replay needs the logged chance of a changed action (unreleased correction)
+# Replay needs the logged chance of a changed action (Core 0.12.0)
 
 Held-out replay weights each outcome by one divided by the chance that the
 logged action had when it was drawn. Up to Core 0.12.0-rc.2, a chance that was
@@ -62,7 +62,6 @@ A rollback to the exact version that was deployed before stays possible, even
 if its old pass had no logged chances. See
 [restorative rollback](restorative-legacy-rollback.md).
 
-Studio keeps its own copy of this evaluator, so it needs the same correction
-separately. Section 10 of the specification asks for the logged chance only in
+Studio keeps its own copy of this evaluator, with the same correction. Section 10 of the specification asks for the logged chance only in
 `contextual_bandit` and `sequential_rl` episodes. It is unchanged; the
 reference evaluator is stricter.
