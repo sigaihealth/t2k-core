@@ -102,6 +102,32 @@ describe("required links", () => {
       issues: [{ code: "conflicting_evidence", stepId: "crews", entityId: "crew-c" }] });
   });
 
+  it.each([
+    ["stale accepted denial", "conflicting_evidence", (claim: any) => { claim.polarity = "negative"; }],
+    ["stale accepted assertion without a source", "missing_locator", (claim: any) => { claim.evidence = []; }],
+  ])("does not silently establish a link alongside a current %s", (_label, code, edit) => {
+    const snapshot = graph((claims) => {
+      const other = { ...structuredClone(link(claims, "route-c.crew-c")), claimId: "route-c.crew-c.earlier", observedAt: "2026-09-04T12:00:00Z" };
+      edit(other);
+      claims.push(other);
+    });
+    // Crew C fails the filter after traversal. A current competing claim cannot
+    // be silently ignored by a required step merely because its observation is old.
+    expect(run(snapshot, definition())).toMatchObject({ status: "complete", issues: [] });
+    expect(run(snapshot, definition("crews"))).toMatchObject({ status: "needs_review", value: null,
+      issues: [{ code, stepId: "crews", entityId: "crew-c", predicateRef: refs.routeCrew }] });
+  });
+
+  it("ignores stale contrary claims once their validity window ends", () => {
+    const snapshot = graph((claims) => {
+      claims.push({ ...structuredClone(link(claims, "route-c.crew-c")), claimId: "route-c.crew-c.earlier",
+        observedAt: "2026-09-04T12:00:00Z", validUntil: "2026-09-05T11:59:59Z", polarity: "negative" });
+      claims.push({ ...structuredClone(link(claims, "route-c.crew-c")), claimId: "route-c.crew-c.unsourced",
+        observedAt: "2026-09-04T12:00:00Z", validUntil: "2026-09-05T11:59:59Z", evidence: [] });
+    });
+    expect(run(snapshot, definition("crews"))).toMatchObject({ status: "complete", issues: [] });
+  });
+
   it("also asks for the link of an entity that already has an open question", () => {
     // Without a crew, the row of route B would vanish together with the doubt about route B itself.
     const snapshot = graph((claims) => {
