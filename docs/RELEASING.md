@@ -39,16 +39,26 @@ performed separately by the mandatory API step after the tag is pushed.
 
 ## Release channels and dependency order
 
-### Coordinated 0.12.1 patch candidate (unpublished)
+### Coordinated 0.12.1 release
 
 | Stage | Core | MCP | create-t2k | npm tag |
 | --- | --- | --- | --- | --- |
 | Candidate | 0.12.1-rc.1 | 0.7.1-rc.1 | 0.8.1-rc.1 | next |
-| Stable (current) | 0.12.0 | 0.7.0 | 0.8.0 | latest |
+| Stable | 0.12.1 | 0.7.1 | 0.8.1 | latest |
 
-The [patch candidate notes](releases/0.12.1-rc.1.md) identify the integrity changes. Follow the same independent exact-artifact acceptance gates and publish Core first. The `latest` tags must remain unchanged. Do not move previous release tags.
+The [patch notes](releases/0.12.1.md) record the candidate rehearsal and
+upgrade steps. Apply all release preconditions above. Publish the signed
+`core-v0.12.1` tag first. Verify the public Core package before publishing
+`mcp-v0.7.1` or `create-t2k-v0.8.1`. Keep the signed candidates on `next`.
+Run the verification command in the patch notes with only the Core arguments
+first, then with all three packages. Revalidate the exact stable runtime
+before enabling new hosted executions.
 
-### Coordinated 0.12 release
+### Historical 0.12.0 release
+
+The table and steps below record the original publication. The patch
+candidate above has since replaced these versions on `next`. Do not push
+the original tags again.
 
 | Stage | Core | MCP | create-t2k | npm tag |
 | --- | --- | --- | --- | --- |
@@ -80,8 +90,8 @@ a successful package build.
 5. Accept the stable version in Studio with its own receipt, build check and
    function evaluations.
 
-The candidates stay on `next`. No existing tag is moved and no historic receipt
-is rewritten. Publishing a package activates nothing in a host.
+Publishing 0.12.0 preserved the candidate tags at the time. Publishing a
+package activates nothing in a host.
 
 ### Channels
 

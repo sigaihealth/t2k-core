@@ -24,6 +24,14 @@ The compatibility path is explicit so existing projects can migrate without
 making the public schema lenient. Its future removal would require a major
 package release and migration notice.
 
+## Core 0.12.1
+
+The ontology-pack format stays at v1. The reference runtime checks the opening
+context and observation receipts before replay. Earlier events that left the
+external-effect setting unbound surface in `legacyUnboundEpisodeEffectIds`.
+See the [upgrade guide](docs/releases/0.12.1.md) for the explicit review needed
+on an open legacy episode. Retain exact earlier runtimes for historical proofs.
+
 ## Core 0.12.0
 
 The ontology-pack v1 specification, the import paths, the v1 result shapes and

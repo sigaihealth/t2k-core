@@ -4,7 +4,14 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
-## [0.12.1-rc.1] — candidate preparation (unpublished)
+## [0.12.1]
+
+- Check opening evidence, execution mode and observation receipts during replay.
+  See the [migration instructions](docs/releases/0.12.1.md) for open and closed legacy episodes.
+- MCP 0.7.1 and both create-t2k 0.8.1 project profiles pin Core 0.12.1.
+  The runtime sources match the reviewed patch candidate.
+
+## [0.12.1-rc.1] — published candidate
 
 - Governed evidence integrity: reject orphaned/moved observations, bind stored episode context to opening receipts, and distinguish bound from historical unbound execution modes (PR #67).
 - MCP 0.7.1-rc.1 and create-t2k 0.8.1-rc.1 pin Core 0.12.1-rc.1 exactly. Stable tags are unchanged.
