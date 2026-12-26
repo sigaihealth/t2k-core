@@ -27,6 +27,8 @@ The package uses Ajv for exact schema execution and `pg` for the optional local
 lifecycle. Node.js 20.10 or newer is required. The compiler and Postgres
 subpaths are server-side modules.
 
+Patch candidate 0.12.1-rc.1 includes governed-evidence integrity fixes. See [candidate notes](../../docs/releases/0.12.1-rc.1.md); it is not yet published.
+
 New in 0.12.0:
 
 - Replay needs the logged chance of a changed action. Without it the result is

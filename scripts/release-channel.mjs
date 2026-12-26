@@ -30,6 +30,9 @@ const preservedDistTags = new Map([
   ["create-t2k@0.8.0-rc.2", "0.7.0"],
   ["create-t2k@0.8.0-rc.3", "0.7.0"],
   ["create-t2k@0.8.0", "0.8.0-rc.3"],
+  ["@t2kai/core@0.12.1-rc.1", "0.12.0"],
+  ["@t2kai/mcp@0.7.1-rc.1", "0.7.0"],
+  ["create-t2k@0.8.1-rc.1", "0.8.0"],
 ]);
 
 /** The version that npm's other tag keeps when this release is published. */
