@@ -47,9 +47,12 @@ network, private packs, and customer data are separate products.
   for opt-in lifecycle writes, four non-mutating integration tools, and no
   agent-accessible human-governance transitions.
 
-## Patch candidate preparation
+## Patch candidate on npm
 
-This checkout stages Core 0.12.1-rc.1, MCP 0.7.1-rc.1, and create-t2k 0.8.1-rc.1 with governed-evidence integrity fixes. The candidate is not published or accepted by Studio. See [candidate notes](docs/releases/0.12.1-rc.1.md). The commands below retain the current stable registry versions.
+Core 0.12.1-rc.1, MCP 0.7.1-rc.1 and create-t2k 0.8.1-rc.1 are available on
+npm under `next`. The [candidate notes](docs/releases/0.12.1-rc.1.md) describe
+how to verify these packages and how replay checks the original evidence.
+The commands below use the stable versions on `latest`.
 
 ## Current release: 0.12
 

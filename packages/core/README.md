@@ -27,7 +27,9 @@ The package uses Ajv for exact schema execution and `pg` for the optional local
 lifecycle. Node.js 20.10 or newer is required. The compiler and Postgres
 subpaths are server-side modules.
 
-Patch candidate 0.12.1-rc.1 includes governed-evidence integrity fixes. See [candidate notes](../../docs/releases/0.12.1-rc.1.md); it is not yet published.
+Patch candidate `0.12.1-rc.1` is available on npm under `next`. See the
+[candidate notes](https://github.com/sigaihealth/t2k-core/blob/main/docs/releases/0.12.1-rc.1.md)
+for the checks on episode context, execution mode and observation receipts.
 
 New in 0.12.0:
 
