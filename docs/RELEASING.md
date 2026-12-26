@@ -39,6 +39,15 @@ performed separately by the mandatory API step after the tag is pushed.
 
 ## Release channels and dependency order
 
+### Coordinated 0.12.1 patch candidate (unpublished)
+
+| Stage | Core | MCP | create-t2k | npm tag |
+| --- | --- | --- | --- | --- |
+| Candidate | 0.12.1-rc.1 | 0.7.1-rc.1 | 0.8.1-rc.1 | next |
+| Stable (current) | 0.12.0 | 0.7.0 | 0.8.0 | latest |
+
+The [patch candidate notes](releases/0.12.1-rc.1.md) identify the integrity changes. Follow the same independent exact-artifact acceptance gates and publish Core first. The `latest` tags must remain unchanged. Do not move previous release tags.
+
 ### Coordinated 0.12 release
 
 | Stage | Core | MCP | create-t2k | npm tag |

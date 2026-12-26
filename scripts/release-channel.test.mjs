@@ -74,11 +74,11 @@ test("both downstream workflows verify Core registry preflight before publicatio
 });
 
 // Current release identity checks; keep historical release fixtures unchanged.
-test("coordinated 0.12 stable manifests, both template pins and lock agree exactly",async()=>{
+test("coordinated 0.12.1 patch candidate manifests, both template pins and lock agree exactly",async()=>{
   const read=async(file)=>JSON.parse(await fs.readFile(new URL("../"+file,import.meta.url),"utf8"));
   const root=await read("package.json"),core=await read("packages/core/package.json"),
     mcp=await read("packages/mcp/package.json"),scaffold=await read("packages/create-t2k/package.json"),lock=await read("package-lock.json");
-  assert.equal(root.version,"0.12.0");assert.equal(core.version,"0.12.0");assert.equal(mcp.version,"0.7.0");assert.equal(scaffold.version,"0.8.0");
+  assert.equal(root.version,"0.12.1-rc.1");assert.equal(core.version,"0.12.1-rc.1");assert.equal(mcp.version,"0.7.1-rc.1");assert.equal(scaffold.version,"0.8.1-rc.1");
   assert.equal(mcp.dependencies["@t2kai/core"],core.version);
   for(const profile of ["template","template-integration-hub"]){
     assert.equal((await read(`packages/create-t2k/${profile}/package.json.template`)).dependencies["@t2kai/core"],core.version);
@@ -89,10 +89,10 @@ test("coordinated 0.12 stable manifests, both template pins and lock agree exact
   assert.equal(lock.packages["packages/mcp"].dependencies["@t2kai/core"],core.version);
   assert.equal(lock.packages["packages/create-t2k"].version,scaffold.version);
   for(const [manifest,prefix] of [[core,"core-v"],[mcp,"mcp-v"],[scaffold,"create-t2k-v"]]){
-    assert.equal(selectReleaseChannel({packageName:manifest.name,version:manifest.version,tag:prefix+manifest.version}),"latest");
+    assert.equal(selectReleaseChannel({packageName:manifest.name,version:manifest.version,tag:prefix+manifest.version}),"next");
   }
   // The registry check has to know what the candidates' tag keeps.
-  assert.deepEqual([core,mcp,scaffold].map(({name,version})=>preservedDistTag(name,version)),["0.12.0-rc.3","0.7.0-rc.3","0.8.0-rc.3"]);
+  assert.deepEqual([core,mcp,scaffold].map(({name,version})=>preservedDistTag(name,version)),["0.12.0","0.7.0","0.8.0"]);
 });
 test("a release whose untouched npm tag is not recorded cannot be verified",()=>{
   assert.equal(preservedDistTag("@t2kai/core","0.12.0-rc.3"),"0.11.0");
