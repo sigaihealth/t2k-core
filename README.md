@@ -47,22 +47,19 @@ network, private packs, and customer data are separate products.
   for opt-in lifecycle writes, four non-mutating integration tools, and no
   agent-accessible human-governance transitions.
 
-## Patch candidate on npm
+## Core 0.12.1
 
-Core 0.12.1-rc.1, MCP 0.7.1-rc.1 and create-t2k 0.8.1-rc.1 are available on
-npm under `next`. The [candidate notes](docs/releases/0.12.1-rc.1.md) describe
-how to verify these packages and how replay checks the original evidence.
-The commands below use the stable versions on `latest`.
-
-## Current release: 0.12
+The patch checks episode context, execution mode and observation receipts.
+Read the [upgrade guide](docs/releases/0.12.1.md) before closing legacy
+episodes or moving a hosted function.
 
 | Package | Version |
 | --- | --- |
-| `@t2kai/core` | 0.12.0 |
-| `@t2kai/mcp` | 0.7.0 |
-| `create-t2k` | 0.8.0 |
+| `@t2kai/core` | 0.12.1 |
+| `@t2kai/mcp` | 0.7.1 |
+| `create-t2k` | 0.8.1 |
 
-MCP and both generated project types pin Core 0.12.0 exactly. New since 0.11:
+MCP and both generated project types pin Core 0.12.1 exactly. New since 0.11:
 
 - **Replay needs logged chances.** Where two policies choose different actions,
   the logged action needs the chance with which it was drawn, below 1. Without
@@ -76,7 +73,7 @@ MCP and both generated project types pin Core 0.12.0 exactly. New since 0.11:
 - The compiler names a version range that it cannot read, and OWL lineage
   follows up to 66 transitive links instead of 21.
 
-Read the [upgrade notes](docs/releases/0.12.0.md) before you replay stored
+Read the [upgrade notes](docs/releases/0.12.1.md) before you replay stored
 evaluations or run accepted graph functions on this version.
 
 ### Earlier releases
@@ -115,7 +112,7 @@ replaying stored assessments or reusing accepted graph functions.
 Requirements: Node.js 20.10 or newer and npm.
 
 ```bash
-npx create-t2k@0.8.0 my-decision-loop
+npx create-t2k@0.8.1 my-decision-loop
 cd my-decision-loop
 npm start
 ```
@@ -139,7 +136,7 @@ to delete the disposable lifecycle data.
 Generate a governed integration-hub project instead:
 
 ```bash
-npx create-t2k@0.8.0 my-integration-hub --profile integration-hub
+npx create-t2k@0.8.1 my-integration-hub --profile integration-hub
 cd my-integration-hub
 npm start
 ```
@@ -246,7 +243,7 @@ Connect an MCP host without a database or credentials:
   "mcpServers": {
     "t2k": {
       "command": "npx",
-      "args": ["-y", "@t2kai/mcp@0.7.0"]
+      "args": ["-y", "@t2kai/mcp@0.7.1"]
     }
   }
 }
@@ -268,8 +265,8 @@ The canonical npm package is `@t2kai/core`. The namespace mirrors `t2k.ai`;
 the shorter `@t2k` namespace belongs to an unrelated npm user.
 
 ```bash
-npm install @t2kai/core@0.12.0
-npm install @t2kai/mcp@0.7.0
+npm install @t2kai/core@0.12.1
+npm install @t2kai/mcp@0.7.1
 ```
 
 ```ts
@@ -287,7 +284,7 @@ import { compileOntologyPackSet } from "@t2kai/core/compiler";
 import { PostgresReferenceLifecycle } from "@t2kai/core/postgres";
 ```
 
-`@t2kai/core@0.12.0` includes the governed source-mapping,
+`@t2kai/core@0.12.1` includes the governed source-mapping,
 canonical-reconciliation, entity-resolution, and purpose-access exports plus
 the persisted reconciliation review and lineage path documented in the core
 guide.
