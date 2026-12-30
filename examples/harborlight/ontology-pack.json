@@ -2,7 +2,7 @@
   "$schema": "https://t2k.ai/schemas/t2k-ontology-pack.v1.schema.json",
   "manifestType": "t2k.ontology-pack",
   "manifestVersion": "1.0",
-  "ontologyVersion": "1.0.0",
+  "ontologyVersion": "1.0.1",
   "ontologyId": "demo.harborlight-field-service",
   "label": "Harborlight Field Service",
   "description": "A fully synthetic ontology pack for a governed dispatch decision-learning loop.",
@@ -113,7 +113,8 @@
           "Seven-day service window complete"
         ],
         "explorationPolicy": {
-          "mode": "none"
+          "mode": "randomized_pilot",
+          "probabilityPerAction": 0.5
         },
         "safetyConstraints": [
           "A human dispatch owner authorizes every action",

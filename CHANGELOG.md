@@ -4,7 +4,54 @@ All notable changes to the public T2K standard and packages will be documented
 here. The project follows Semantic Versioning for packages and the compatibility
 rules in the versioned specification.
 
-## [0.12.0-rc.2] — candidate preparation (unpublished)
+## [0.12.1]
+
+- Check opening evidence, execution mode and observation receipts during replay.
+  See the [migration instructions](docs/releases/0.12.1.md) for open and closed legacy episodes.
+- MCP 0.7.1 and both create-t2k 0.8.1 project profiles pin Core 0.12.1.
+  The runtime sources match the reviewed patch candidate.
+
+## [0.12.1-rc.1] — published candidate
+
+- Governed evidence integrity: reject orphaned/moved observations, bind stored episode context to opening receipts, and distinguish bound from historical unbound execution modes (PR #67).
+- MCP 0.7.1-rc.1 and create-t2k 0.8.1-rc.1 pin Core 0.12.1-rc.1 exactly. Stable tags are unchanged.
+- See [candidate release notes](docs/releases/0.12.1-rc.1.md).
+
+## [0.12.0] — stable release
+
+- Core 0.12.0, MCP 0.7.0 and create-t2k 0.8.0 follow the three candidates below,
+  which list what is new since 0.11.0. MCP and both generated project types pin
+  Core 0.12.0 exactly. Its executable files are those of 0.12.0-rc.3.
+- The package READMEs no longer call a published version a draft or candidate.
+- The registry check knows which version each npm channel has to keep, and stops
+  at a version that it does not know.
+- See the [upgrade notes](docs/releases/0.12.0.md).
+
+## [0.12.0-rc.3] — published candidate
+
+- Replay no longer passes or fails a candidate on episodes that lack a logged
+  chance. Where candidate and baseline choose different actions, the logged
+  action needs a `behaviorProbability` below 1; otherwise the result is
+  `needs_review`. A missing chance counted as 1, so a worse action could pass
+  only because of how often each action had been used. `contextual_bandit` and
+  `sequential_rl` still reject episodes without any chance.
+  A stored pass without such logged chances no longer allows a promotion, a
+  staged deployment or a reactivation. Rollback to the version deployed before
+  stays possible.
+- The Postgres lifecycle refuses replay evidence whose stored chance differs
+  from its audit record.
+- The Harborlight example and the starter collect their evidence in a pilot with
+  a random draw. Their estimated improvement is 1.10, not 0.55.
+- See [migration notes](docs/releases/replay-logged-chance.md).
+- A `traverse` step can say `required: true`. If a source entity then has no
+  established link, the result is `needs_review`. Until now the entity dropped
+  out, and the result could be `complete` and empty. Functions without the
+  option keep their hashes and results. Generation offers it for the new
+  capability `required_link`. See
+  [required links](docs/GRAPH_FUNCTIONS.md#required-links-core-0120).
+- Required links also refuse older but still-current opposing or unsourced accepted claims.
+
+## [0.12.0-rc.2] — published candidate
 
 - Report a dependency or root version range in a form that the compiler does
   not read, such as `^1`, `1.x` or `>= 1.0.0`, as `unsupported_version_range`.

@@ -22,6 +22,8 @@ The bounded foundation below shipped in Core 0.5.0 and remains experimental.
   Existing cases retain required-subset behavior and their hashes.
 - Core 0.8.0 narrows answer and exclusion evidence, preserves inspected edges,
   and stabilizes projection diagnostics. Review affected exact evidence sets.
+- Core 0.12.0 adds opt-in required links: an entity without the link leads to
+  `needs_review` instead of dropping out of a complete answer.
 - Still future work: schema/mapping-change evaluation, public MCP exposure,
   maintained views, cross-project reuse, and optional logical reasoning
 

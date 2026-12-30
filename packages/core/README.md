@@ -27,14 +27,25 @@ The package uses Ajv for exact schema execution and `pg` for the optional local
 lifecycle. Node.js 20.10 or newer is required. The compiler and Postgres
 subpaths are server-side modules.
 
-Source mapping, canonical reconciliation, entity resolution, purpose-access,
-and persisted reconciliation-review APIs remain available in this
-`@t2kai/core@0.12.0-rc.2` candidate (not yet published or accepted by hosted Studio). The verified stable package is 0.11.0. This candidate adds the non-authorizing, versioned `@t2kai/core/reference-replay-v2` API; the v1 evaluator and historical receipts are unchanged.
+Core 0.12.1 checks the original episode context, execution mode and
+observation receipts during replay. Read the
+[patch upgrade guide](https://github.com/sigaihealth/t2k-core/blob/main/docs/releases/0.12.1.md)
+before closing legacy episodes or moving a hosted function.
 
-Additions from the coordinated RC: `@t2kai/core/answer`, `@t2kai/core/composite-answer` and
+New in 0.12.0:
+
+- Replay needs the logged chance of a changed action. Without it the result is
+  `needs_review`.
+- A graph function can require a link.
+- `@t2kai/core/reference-replay-v2` binds a replay result to its evidence.
+
+Read the [upgrade notes](../../docs/releases/0.12.0.md) before you replay stored
+evaluations or run accepted graph functions on this version.
+
+`@t2kai/core/answer`, `@t2kai/core/composite-answer` and
 `@t2kai/core/shadow-review` provide bounded, read-only receipt replay and
 offline candidate review. They neither authenticate source claims nor authorize
-a decision or activate a policy. See the repository stable draft release and migration notes.
+a decision or activate a policy.
 
 Dependency resolution chooses one version per ontology namespace and deterministically backtracks across compatible required ranges, up to 20,000 search states and depth 256; an exhausted search fails closed.
 
@@ -124,9 +135,12 @@ Compile a typed JSON program against an accepted ontology, execute against one
 host-authorized snapshot, and retain its result and claim-revision evidence.
 The interpreter supports lookup, relation traversal, conjunctive filters,
 projection, and count/sum/min/max/mean aggregation. It does not execute arbitrary
-code, fetch sources, call models, or authorize actions. Missing, stale or
-conflicting evidence returns `needs_review`; even completed results carry
-`authorization: "not_authorized"`.
+code, fetch sources, call models, or authorize actions. Missing property values
+and stale or conflicting evidence return `needs_review`, unless a later step
+drops the row; even completed results carry `authorization: "not_authorized"`.
+An entity without a link drops out of the answer, unless the `traverse` step
+says `required: true`. A missing link then returns `needs_review` too. See
+[required links](../../docs/GRAPH_FUNCTIONS.md#required-links-core-0120).
 
 Core 0.6.0 adds an experimental `distinct` operator for
 counting or summing each exact entity id once across multiple paths. It retains
@@ -562,7 +576,19 @@ Replay reports action coverage, paired confidence bounds, low-sample warnings,
 and guardrail violations. It rejects blank episode IDs and both duplicate and
 conflicting reuse of an episode ID, so repeated evidence cannot inflate sample
 size or confidence. It does not invent outcomes for actions missing from the
-log. For standalone and MCP replay, each evaluation gate is at least as
+log.
+
+Each episode in which candidate and baseline choose different actions needs
+`behaviorProbability`: the chance with which a random draw chose the logged
+action, below 1. Without it the result is `needs_review`, because the estimate
+would mix how good an action was with how often it was used.
+`contextual_bandit` and `sequential_rl` episodes without any chance are
+rejected. A share counted afterwards is not such a chance. To collect this
+evidence, run a pilot policy that follows a random draw recorded in the state,
+and keep the draw out of the two policies you compare. See the
+[migration notes](../../docs/releases/replay-logged-chance.md).
+
+For standalone and MCP replay, each evaluation gate is at least as
 strict as both baseline and challenger, with a warning naming effective gates
 when the candidate attempted to weaken them. Persisted review additionally
 requires independently authenticated and held-out evidence.
@@ -573,6 +599,15 @@ aggregations. Set `evidenceMode: "strict"` for new workflows to require the
 method-specific source, human-review, comparison, experiment, previous-state,
 or control reference declared by the reward contract. The default remains
 `legacy` so existing stored observations can be assessed during migration.
+
+### Strict reference replay v2 (experimental)
+
+`@t2kai/core/reference-replay-v2` computes the same replay and returns a receipt
+that can be checked again. The [contract](../../docs/releases/reference-replay-v2-proposal.md)
+binds the exact ordered evidence, thresholds that baseline and candidate share,
+the reviewed baseline, and the package identity that the caller states. The
+receipt says whether the result may go to review. It never authorizes a policy,
+and a legacy diagnostic is never eligible.
 
 ## Persist the Governed Lifecycle
 
@@ -650,6 +685,12 @@ Log `behaviorProbability` for every `contextual_bandit` and `sequential_rl`
 recommendation. Explicitly supply 1 for a known deterministic action.
 Historical recommendations with a stored 1 and no record of explicit logging
 are ineligible for those modes. Keep the original observations and scores.
+
+In every learning mode, episodes in which the candidate changes the action
+support a pass only with a logged chance below 1. The Postgres lifecycle also
+compares that chance with its audit record. Stored passes without one no longer
+allow a promotion, a staged deployment or a reactivation. Rollback to the exact
+version deployed before stays possible.
 
 Training and held-out episodes must have compatible units, the same reward
 specification and learning mode, and a current assessment bound to their
@@ -836,12 +877,3 @@ persistence.
 ## License
 
 Apache-2.0. Contributions require DCO sign-off in the public repository.
-
-### Proposed strict reference replay v2 (unreleased source proposal)
-
-The [versioned review-only contract](../../docs/releases/reference-replay-v2-proposal.md)
-binds exact ordered replay evidence, equal baseline-owned thresholds, a
-reviewed baseline commitment and caller-declared package identity to a
-recomputable numeric result. Legacy diagnostics never confer eligibility.
-It leaves stable v1 evaluator and receipt semantics unchanged; do not use
-this source proposal as a published registry artifact or activation approval.

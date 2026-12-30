@@ -545,6 +545,11 @@ CREATE TABLE IF NOT EXISTS t2k_reference.lifecycle_events (
 -- anchors. These additive indexes do not change persisted row identity.
 CREATE INDEX IF NOT EXISTS t2k_reference_event_creation_lookup_idx
   ON t2k_reference.lifecycle_events(object_type, object_id, event_type, sequence);
+-- Reverse lookup of observation creation events rejects audited observations
+-- that were deleted or moved before reward closure / replay, without scanning all events.
+CREATE INDEX IF NOT EXISTS t2k_reference_event_observation_episode_lookup_idx
+  ON t2k_reference.lifecycle_events ((payload->>'episodeId'), object_id)
+  WHERE object_type = 'episode_observation' AND event_type = 'episode_observation_recorded';
 CREATE INDEX IF NOT EXISTS t2k_reference_event_promoted_version_lookup_idx
   ON t2k_reference.lifecycle_events ((payload->>'toPolicyVersionId'), sequence)
   WHERE object_type = 'policy_promotion'

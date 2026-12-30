@@ -918,7 +918,7 @@ function registerSemanticTools(
     {
       title: "Evaluate held-out policy replay",
       description:
-        "Compute held-out inverse-propensity replay for a candidate and baseline; no caller-supplied verdict is accepted.",
+        "Compute held-out inverse-propensity replay for a candidate and baseline; no caller-supplied verdict is accepted. Where the two choose different actions, each episode needs the behaviorProbability with which the logged action was drawn at random, below 1; otherwise the result is needs_review. contextual_bandit and sequential_rl episodes without any behaviorProbability are rejected.",
       inputSchema: guardedObjectInputSchema({
         candidateSpecification: jsonObjectSchema,
         baselineSpecification: jsonObjectSchema,
@@ -1258,7 +1258,8 @@ function registerLifecycleMutationTools(
       inputSchema: guardedObjectInputSchema({
         contextKey: z.string().min(1),
         recommendationKey: z.string().min(1),
-        behaviorProbability: z.number().positive().max(1).optional(),
+        behaviorProbability: z.number().positive().max(1).optional()
+          .describe("Chance with which a random draw chose this action; 1 if it was certain. Never an estimate made afterwards."),
         rationale: z.string().optional(),
         reasoningTrace: jsonObjectSchema.optional(),
       }),

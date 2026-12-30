@@ -1,4 +1,5 @@
 import { canonicalJson, compareCanonicalStrings } from "./compiler.js";
+import { unloggedChanceWarning } from "./reference-replay-warnings.js";
 import { REFERENCE_GUARDRAIL_EVALUATION_PENALTY } from "./reference-reward.js";
 import {
   DECISION_LEARNING_MODES,
@@ -561,6 +562,13 @@ export function evaluateReferenceReplay(input: {
       "At least one changed-action pair lacks logged support for both alternatives (two matches per side and the policy coverage threshold); unmatched IPS zero contributions are not observed outcomes and do not support promotion."
     );
   }
+  // Inverse-propensity weights compare two actions only where the logged one was drawn by chance and that chance is
+  // known. A certain action says nothing about its alternative, and a missing chance was counted as 1 above.
+  const changedEpisodes = episodes.filter((_episode, index) => candidateActions[index] !== baselineActions[index]);
+  const unloggedChances = changedEpisodes.filter((episode) => episode.probability === 1).length;
+  if (unloggedChances > 0) {
+    warnings.push(unloggedChanceWarning(unloggedChances, changedEpisodes.length));
+  }
   if (![candidateEstimate.estimatedReward, candidateEstimate.standardError, candidateEstimate.confidenceLower,
         candidateEstimate.confidenceUpper, baselineEstimate.estimatedReward, baselineEstimate.standardError,
         baselineEstimate.confidenceLower, baselineEstimate.confidenceUpper, estimatedImprovement,
@@ -570,7 +578,7 @@ export function evaluateReferenceReplay(input: {
   let status: ReferenceReplayResult["status"] = "needs_review";
   if (candidateEstimate.guardrailViolations > 0) {
     status = "failed";
-  } else if (coverageInsufficient || changedSupportInsufficient) {
+  } else if (coverageInsufficient || changedSupportInsufficient || unloggedChances > 0) {
     status = "needs_review";
   } else if (episodes.length >= minimumEpisodes) {
     if (changedActionSupport.length === 0) {
@@ -606,9 +614,7 @@ export function evaluateReferenceReplay(input: {
     improvementStandardError,
     improvementConfidenceLower,
     improvementConfidenceUpper,
-    actionChanges: candidateActions.filter(
-      (action, index) => action !== baselineActions[index]
-    ).length,
+    actionChanges: changedEpisodes.length,
     changedActionSupport,
     status,
     warnings,

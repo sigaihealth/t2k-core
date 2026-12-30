@@ -111,7 +111,7 @@ const gate = {minimumEpisodes:20,minimumImprovement:0,confidenceZ:1.96,minimumCo
 const replayPolicy = action => ({referencePolicy:{rules:[],defaultAction:action,evaluation:gate}});
 const replayInput = {baselineSpecification:replayPolicy("old"),candidateSpecification:replayPolicy("new"),
   episodes:Array.from({length:20},(_,i)=>({episodeId:"synthetic-"+i,state:{},loggedAction:i%2?"new":"old",
-    scalarReward:i%2?1:-1,learningMode:"supervised_feedback",behaviorProbability:null,guardrailViolation:false}))};
+    scalarReward:i%2?1:-1,learningMode:"supervised_feedback",behaviorProbability:.5,guardrailViolation:false}))};
 const replayHashes=hashReferenceReplayV2Inputs(replayInput);
 const reviewedBaseline={baselineSpecificationHash:replayHashes.baselineSpecificationHash,evaluation:gate,reviewArtifactHash:"a".repeat(64)};
 const engineIdentity={packageName:"@t2kai/core",version:actualManifest.version,buildHash:actualBuild};

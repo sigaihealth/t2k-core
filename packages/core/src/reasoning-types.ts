@@ -17,8 +17,9 @@ export interface GraphCondition {
 
 export type GraphStep =
   | { id: string; op: "lookup"; typeRef: string; as: string; entityId?: GraphOperand }
+  /** Without required, a source entity that has no established link can drop out of the result without an issue. */
   | { id: string; op: "traverse"; from: string; source: string; relation: string;
-      direction: "outgoing" | "incoming"; as: string }
+      direction: "outgoing" | "incoming"; as: string; required?: true }
   | { id: string; op: "filter"; from: string; all: GraphCondition[] }
   /** Collapse paths by this entity id, retaining only its binding and all path evidence/issues. */
   | { id: string; op: "distinct"; from: string; binding: string }
