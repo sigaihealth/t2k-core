@@ -15,7 +15,7 @@ assert.ok(windows || process.argv.slice(2).join(" ") === "--portable-preflight",
   "Real Windows acceptance requires a Windows runner; portable preflight is not acceptance.");
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const versions = Object.freeze({ create: "0.7.0", core: "0.11.0" });
+const versions = Object.freeze({ create: "0.8.1", core: "0.12.1" });
 const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "t2k-win-"));
 const marker = "windows-injection-marker";
 
